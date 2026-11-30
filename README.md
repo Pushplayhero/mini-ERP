@@ -79,6 +79,7 @@ make seed
 make demo
 make demo-platform
 make demo-suites
+make demo-taiwan
 make check
 ```
 
@@ -87,11 +88,15 @@ administrator user and company. `make seed` populates the demo dataset
 (and is safe to rerun idempotently). `make demo` executes the live O2C walkthrough,
 `make demo-platform` demonstrates Phase 2 governance (`credit_limit` plugin
 switching, custom field validation & Banker's Rounding, and multi-level SoD
-approval workflows), and `make demo-suites` walks the closed-loop Phase 3
+approval workflows), `make demo-suites` walks the closed-loop Phase 3
 Business Suites flow (`purchase` -> `payables` -> `costing` MWA/Landed Cost ->
-multi-level `mrp` -> `sales` & Trial Balance). See also [CHANGELOG.md](CHANGELOG.md),
-the [`v0.2.0-platform` release notes](docs/releases/v0.2.0-platform.md), and
-the [`v0.3.0-suites` release notes](docs/releases/v0.3.0-suites.md).
+multi-level `mrp` -> `sales` & Trial Balance), and `make demo-taiwan` walks
+the Phase 4 Taiwan localization plugins (per-tenant gating, `MOCK_VAC` encrypted
+gateway, MIG 4.0 `F0401`/`G0401` e-invoicing, `1260`/`2204` auto VAT reclassification,
+401 carry-forward + 81-byte BLTXT export, and EAS/T-IFRS BOM CSV reporting). See also [CHANGELOG.md](CHANGELOG.md),
+the [`v0.2.0-platform` release notes](docs/releases/v0.2.0-platform.md),
+the [`v0.3.0-suites` release notes](docs/releases/v0.3.0-suites.md), and
+the [`v0.4.0-taiwan` release notes](docs/releases/v0.4.0-taiwan.md).
 
 `make test` runs the full test suite against an ephemeral PostgreSQL
 container (via `testcontainers-postgres` when Docker is running, with
@@ -178,10 +183,11 @@ uv run python -m app.cli.seed_demo
 DEMO_BASE_URL=http://127.0.0.1:8000 uv run python -m app.cli.demo_o2c
 DEMO_BASE_URL=http://127.0.0.1:8000 uv run python -m app.cli.demo_platform
 DEMO_BASE_URL=http://127.0.0.1:8000 uv run python -m app.cli.demo_suites
+DEMO_BASE_URL=http://127.0.0.1:8000 uv run python -m app.cli.demo_taiwan
 ```
 
-`seed_demo` talks directly to PostgreSQL. `demo_o2c`, `demo_platform`, and
-`demo_suites` are HTTP clients and therefore require the running uvicorn process.
+`seed_demo` talks directly to PostgreSQL. `demo_o2c`, `demo_platform`, `demo_suites`,
+and `demo_taiwan` are HTTP clients and therefore require the running uvicorn process.
 
 ## Architecture
 
@@ -236,10 +242,11 @@ all (ADR-006 Decision 4) — registered so `publish()`/replay still
 validate its schema and it still gets an outbox row, but nothing reacts
 to "confirmed" on its own; the ledger/inventory reaction happens
 downstream, at `ship`. `goods_shipped` is the interesting one: the event
-bus dispatches it to **two** subscribers in the SAME transaction, and
-**their order is normative, not incidental** (ADR-007 Decision 1) —
-`inventory` (deducts stock) runs before `ledger.posting` (posts Dr COGS
-/ Cr Inventory), "move the goods, then account for them"; either order
+bus dispatches it to **three** subscribers in the SAME transaction, and
+**their order is normative, not incidental** (ADR-007 Decision 1, ADR-016 Decision 1) —
+`inventory` (deducts stock) runs first, `costing` (updates MWA valuation) runs second,
+and `ledger.posting` (posts Dr COGS / Cr Inventory) runs last,
+"move the goods, update valuation, then account for them"; any order
 would still commit or roll back atomically together, but the ordering
 determines which handler's exception is attributed as the failure
 reason on a bad `ship`. Full O2C flow: order confirm → ship (posts
@@ -440,16 +447,18 @@ that mutates a row by id fetches it first via exactly this
 hook-filtered `SELECT` (e.g. `receivables.service.get_invoice`), so the
 row is invisible before any write is even attempted — "belongs to
 another company" and "doesn't exist" are indistinguishable by design.
-Writes themselves are protected by convention, not this hook: every
-`INSERT` stamps `company_id` from `require_current_company_id()`, never
-from client input — `*Create` schemas have no `company_id` field at all,
-so nothing can be smuggled into a request body. Access is guarded by
+Writes themselves are protected at both the application and database layers:
+every `INSERT` stamps `company_id` from `require_current_company_id()`, never
+from client input (`*Create` schemas have no `company_id` field at all), AND
+PostgreSQL forced Row-Level Security (`tenant_isolation_policy` under `mini_erp_app`,
+`NOBYPASSRLS`) enforces `company_id = current_setting('app.current_company_id')`
+on all **54** single-tenant tables (`ADR-018` / `ADR-019`). Access is guarded by
 `platform.permissions` bearer sessions and granular permission enforcement.
 
 **Money.** Every monetary column is `NUMERIC(20, 6)`; `exchange_rates.rate`
-is `NUMERIC(20, 10)` with a `rate_date` (Phase 1 is TWD-only in practice —
-`masterdata.schemas.CustomerCreate`/`CompanyCreate` enforce it — but the
-multi-currency schema is already in place for Phase 3). Every money field
+is `NUMERIC(20, 10)` with a `rate_date` (currently TWD-only at the validation layer —
+`masterdata.schemas.CustomerCreate`/`CompanyCreate` enforce it — with the
+multi-currency schema already in place for Phase 5 multi-currency revaluation). Every money field
 across every module is round-half-even at the Pydantic schema layer, not
 left to implicit DB coercion: journal line amounts (`ledger.schemas`) and
 receivables payment/allocation amounts (`receivables.schemas`) since Week
@@ -491,21 +500,23 @@ subscribe to `sales.goods_shipped`, `purchase.goods_received`, and `mrp.*` event
 **subscription order is normative, not incidental** (ADR-007 Decision 1, ADR-014 Decision 4, ADR-016 Decision 1, ADR-017 Decision 2):
 inventory's movement handler runs FIRST, costing's MWA subledger handler runs SECOND, and ledger's posting handler runs LAST (`Dr 5000 COGS / Cr 1300 Inventory`
 on ship; `Dr 1300 Inventory / Cr 2110 Accrued Purchases` on receive; `1300 Inventory` <-> `1310 Work in Process` on MRP issue/return/receipt),
-"move the goods, update valuation, then account for them". Both still run inside the same
+"move the goods, update valuation, then account for them". All three still run inside the same
 transaction as
-the publish, so either order commits or rolls back atomically together;
+the publish, so any order commits or rolls back atomically together;
 the ordering only affects which handler's exception is attributed as the
 failure reason on a bad `ship` or `receive`. `app.cli.replay_outbox` re-dispatches any
 `outbox` row still `dispatched_at IS NULL` directly to its handler(s).
 
 **Plugins.** In-process, no sandbox — same trust model as Odoo (see
 `SECURITY.md`): a plugin is code an administrator chose to install, not
-untrusted third-party input. Plugins declare a `PluginManifest` (`app/core/plugins.py`)
+untrusted third-party input. Plugins declare a `PluginManifest` (`app/core/plugins.py`,
+including declarative `permissions` and HTTP `routers` per `ADR-019`)
 and are dynamically sorted and bootstrapped via a deterministic Kahn topological
 loader (`app/platform/plugins/loader.py`). Tenant enablement and JSONB configuration
-(e.g., `credit_limit.grace_amount`) are governed per-company in `company_plugins`
+(e.g., `credit_limit.grace_amount`, `tw_tax`, `tw_einvoice`, `tw_reports`) are governed per-company in `company_plugins`
 via `/api/v1/plugins` (and `app/cli/manage_plugins.py`), enforced during business
-transactions by `PluginRuntimeGate`. Import-linter strictly isolates plugins to public
+transactions by `PluginRuntimeGate` and on plugin HTTP routes by `RequirePluginEnabled`
+(`app/core/plugin_routing.py`). Import-linter strictly isolates plugins to public
 module `service` and `schemas` layers, forbidding direct imports of internal ORM models
 or routers (ADR-010).
 
@@ -562,7 +573,7 @@ app/
 │   ├── workflow/     # ADR-012 workflow definitions/instances service, runtime approval gate, /api/v1/workflows router
 │   └── integration/  # ADR-013 webhooks, outbox worker, batch engine, /api/v1/integrations router
 ├── plugins/          # credit_limit.py + Phase 4 Taiwan localization (tw_common, tw_einvoice, tw_tax, tw_reports)
-├── cli/              # bootstrap_admin, manage_companies, manage_reference_data, manage_plugins, manage_custom_fields, manage_workflows, manage_integrations, manage_sessions, run_outbox_worker, seed_demo, demo_o2c, demo_platform, demo_suites, replay_outbox, rebuild_ar_balances, rebuild_ap_balances, rebuild_stock_summary, rebuild_cost_summaries, rebuild_mrp_balances
+├── cli/              # bootstrap_admin, manage_companies, manage_reference_data, manage_plugins, manage_custom_fields, manage_workflows, manage_integrations, manage_sessions, run_outbox_worker, seed_demo, demo_o2c, demo_platform, demo_suites, demo_taiwan, replay_outbox, rebuild_ar_balances, rebuild_ap_balances, rebuild_stock_summary, rebuild_cost_summaries, rebuild_mrp_balances
 └── main.py           # FastAPI app, outermost CORS + AuthenticationMiddleware, runtime security checks, route classification, exception handlers, router mounting
 alembic/               # async migrations; single source of truth is app.core.settings
 scripts/               # secret_scan.py (ADR-018), d5_security_gate.py
@@ -582,8 +593,8 @@ tests/
 `ruff check` (lint) → `ruff format --check` → `mypy` → `import-linter`
 (module independence contracts — business modules may not import each
 other's `models`/`service`, core may not import business modules or
-plugins) → `secret-scan` (`scripts/secret_scan.py --git-history`) → `pytest`
-against a real Postgres service container. Same sequence as `make check`. See
+plugins) → `secret-scan` (`scripts/secret_scan.py --git-history` in CI / `make secret-scan`; working-tree `scripts/secret_scan.py` in `make check`) → `pytest`
+against a real Postgres service container. See
 `.github/workflows/ci.yml`.
 
 ## License

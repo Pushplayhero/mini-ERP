@@ -19,7 +19,12 @@ from sqlalchemy.orm import selectinload
 
 from app.core import events
 from app.core.authorization import require_current_actor, require_permission
-from app.core.crypto import decrypt_secret, encrypt_secret
+from app.core.crypto import (
+    decrypt_secret,
+    encrypt_secret,
+    needs_reencryption,
+    rotate_encrypted_secret,
+)
 from app.core.exceptions import (
     ConflictError,
     DomainValidationError,
@@ -247,6 +252,19 @@ async def get_gateway_config(session: AsyncSession) -> GatewayConfigRead:
     return _to_gateway_read(row)
 
 
+async def _lock_gateway_config_for_company(
+    session: AsyncSession, company_id: uuid.UUID
+) -> TwEInvoiceGatewayConfig | None:
+    await masterdata_service.lock_company_unchecked(session, company_id)
+    return (
+        await session.execute(
+            select(TwEInvoiceGatewayConfig)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+
+
 async def rotate_gateway_secret(session: AsyncSession) -> GatewayConfigRead:
     """Re-encrypt `encrypted_api_secret` using primary `MultiFernet` key (ADR-018/019)."""
     require_permission("tw_einvoice.config.manage")
@@ -254,28 +272,56 @@ async def rotate_gateway_secret(session: AsyncSession) -> GatewayConfigRead:
     actor = require_current_actor()
     await resolve_plugin_config_or_raise(session, PLUGIN_NAME, TwEInvoicePluginConfig)
 
-    await masterdata_service.lock_company_unchecked(session, company_id)
-    row = (
-        await session.execute(
-            select(TwEInvoiceGatewayConfig)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-    ).scalar_one_or_none()
+    row = await _lock_gateway_config_for_company(session, company_id)
     if row is None:
+        await session.rollback()
         raise NotFoundError("TwEInvoiceGatewayConfig", "active_company")
-    if row.encrypted_api_secret:
-        try:
-            plaintext = decrypt_secret(row.encrypted_api_secret)
-        except SecretDecryptionError as exc:
-            raise ConflictError(
-                "Cannot rotate gateway secret: current secret cannot be decrypted with active keys"
-            ) from exc
-        row.encrypted_api_secret = encrypt_secret(plaintext)
-        row.updated_by = actor.user_id
+    if not row.encrypted_api_secret:
         await session.commit()
-        await session.refresh(row)
+        return _to_gateway_read(row)
+    try:
+        plaintext = decrypt_secret(row.encrypted_api_secret)
+        row.encrypted_api_secret = encrypt_secret(plaintext)
+    except SecretDecryptionError as exc:
+        await session.rollback()
+        raise ConflictError(
+            "Cannot rotate gateway secret: current secret cannot be decrypted with active keys"
+        ) from exc
+    except Exception:
+        await session.rollback()
+        raise
+    row.updated_by = actor.user_id
+    await session.commit()
+    await session.refresh(row)
     return _to_gateway_read(row)
+
+
+async def reencrypt_gateway_secrets(session: AsyncSession) -> int:
+    """Encrypt plaintext or rotate retired-key gateway API secret to active primary key."""
+    require_permission("tw_einvoice.config.manage")
+    company_id = require_current_company_id()
+    actor = require_current_actor()
+
+    row = await _lock_gateway_config_for_company(session, company_id)
+    if row is None or not row.encrypted_api_secret:
+        await session.commit()
+        return 0
+    try:
+        if not needs_reencryption(row.encrypted_api_secret):
+            await session.commit()
+            return 0
+        row.encrypted_api_secret = rotate_encrypted_secret(row.encrypted_api_secret)
+    except SecretDecryptionError as exc:
+        await session.rollback()
+        raise ConflictError(
+            "Cannot re-encrypt gateway secret: current secret cannot be decrypted with active keys"
+        ) from exc
+    except Exception:
+        await session.rollback()
+        raise
+    row.updated_by = actor.user_id
+    await session.commit()
+    return 1
 
 
 # ---------------------------------------------------------------------------

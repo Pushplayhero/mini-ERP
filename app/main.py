@@ -205,7 +205,7 @@ def create_app() -> FastAPI:
     get_settings().validate_runtime_security()
     application = FastAPI(
         title="mini-ERP",
-        version="0.3.0",
+        version="0.4.0",
         lifespan=lifespan,
     )
     application.state.login_rate_limiter = LoginRateLimiter()

@@ -4,6 +4,35 @@ All notable changes to **mini-erp** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-11-30 (`v0.4.0-taiwan`)
+
+Phase 4 ("Taiwan Localization") & Pre-Phase 4 Staging Security Hardening milestone release. Adds multi-layer PostgreSQL forced RLS, authenticated encryption at rest, session hardening, deterministic CI secret scanning, per-tenant HTTP plugin gating, and opt-in Taiwan E-Invoice (`tw_einvoice`), VAT 401 (`tw_tax`), and EAS/T-IFRS Financial Reporting (`tw_reports`) plugins.
+
+Full release notes: [docs/releases/v0.4.0-taiwan.md](docs/releases/v0.4.0-taiwan.md)
+
+### Added
+
+- **Pre-Phase 4 Staging Hardening ([ADR-018](docs/adr/ADR-018-staging-security-hardening.md), migration `0019`)**:
+  - `MultiFernet` `enc:v1:` symmetric encryption at rest (`app.core.crypto`, keyed by `MINI_ERP_SECRET_ENCRYPTION_KEYS`) with key-rotation CLI `app.cli.manage_integrations webhooks reencrypt-secrets`, resolving `VULN-06`.
+  - Least-privilege `mini_erp_app` (`NOBYPASSRLS`) role and forced `tenant_isolation_policy` across single-tenant tables (`44` in `0019` -> `54` in `0020`), dynamically synced per transaction/`SAVEPOINT` (`app.core.db`).
+  - Session idle timeout (`60m`), active cap (`10`), `POST /auth/rotate`, `POST /auth/logout-all`, `Cache-Control: no-store` on `/auth/*`, `app.cli.manage_sessions`, strict outermost CORS validation, and `scripts/secret_scan.py`.
+- **Plugin HTTP Gating & Core Snapshot Ports (`app.core.plugin_routing`, [ADR-019](docs/adr/ADR-019-phase4-taiwan-localization.md))**:
+  - `PluginManifest.{permissions,routers}`, `RequirePluginEnabled(...)` HTTP dependency (`403 PluginDisabledError`), startup collision/shadowing validation (`_validate_plugin_routers`), and read/lock snapshot ports in `masterdata`, `receivables` (incl. `RECEIVABLES_INVOICE_VALIDATE_VOID`), `payables`, and `ledger`.
+- **`tw_common` & `tw_einvoice` ([ADR-019](docs/adr/ADR-019-phase4-taiwan-localization.md), migration `0020`)**:
+  - Dual `mod 5` / legacy `mod 10` BAN checksums, ROC bi-monthly period utilities (`taiwan_today()`), `ROUND_HALF_UP` TWD VAT splitting, carrier/love-code validation, and formula-safe CSV sanitization.
+  - `FOR UPDATE` gapless GUI tracks with chronological issue-date enforcement, B2B/B2C issue/void, AR void hook blocking (`409`), partial/full allowances (`G0401`/`G0501`), deterministic MIG 4.0 XML (`F0401`/`F0501`/`G0401`/`G0501`), encrypted `MOCK_VAC` / `TURNKEY_OUTBOX` adapters (`POST /api/v1/tw/einvoice/gateway-config/rotate-secret`), and cross-tenant rotation CLI `app.cli.manage_plugins reencrypt-secrets`.
+- **`tw_tax` & `tw_reports` ([ADR-019](docs/adr/ADR-019-phase4-taiwan-localization.md), migration `0020`)**:
+  - Automatic 5% VAT splitting & `1260 Input VAT` / `2204 Output VAT` GL reclassification (`replay_outbox`-compatible, deterministic `reclass_seq` source keys, `1260`/`2204` seeded in `app.cli.seed_demo`), bi-monthly 401 preview/finalize locking with prior-period carry-forward chaining, and **81-byte CRLF ASCII** MOF BLTXT export.
+  - Dual `EAS` & `T_IFRS` Balance Sheet (`is_balanced`), Income Statement, General Ledger running balances, validated account mapping overrides, and UTF-8 BOM formula-sanitized CSV exports.
+- **Interactive Taiwan Demo & Security Closure**:
+  - Added `app.cli.demo_taiwan` (`make demo-taiwan`) and `tests/e2e/test_demo_taiwan_smoke.py` covering 5-act Taiwan flows, zero-drift idempotent reruns, self-healing, `demo_o2c` compatibility, and production safety gate.
+
+### Changed
+
+- Expanded catalog to **101 permissions** (`90 -> 101`), **161** classified `APIRoute`s (`4 Public / 4 Authenticated / 153 RequiresPermission / 0 invalid`), and **54** PostgreSQL forced-RLS single-tenant tables.
+- Synchronized D.5 Hybrid Security Gate manifest and policy inventory to **361 tracked files**.
+- Bumped package and FastAPI app version from `0.3.0` to `0.4.0`.
+
 ## [0.3.0] - 2026-11-24 (`v0.3.0-suites`)
 
 Phase 3 ("Business Suites") milestone release. Expands the Phase 1/2 O2C + multi-tenant governance kernel into a closed-loop SME Procurement, Inventory Valuation, and Manufacturing/MRP suite while preserving strict modular-monolith boundaries and double-entry accounting invariants.

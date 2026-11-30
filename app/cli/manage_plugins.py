@@ -14,6 +14,8 @@ Entry points:
     `uv run python -m app.cli.manage_plugins disable --company-code <CODE> --plugin <NAME>`
     `uv run python -m app.cli.manage_plugins configure --company-code <CODE>`
     `    --plugin <NAME> --config '<JSON>' [--enable|--disable]`
+    `uv run python -m app.cli.manage_plugins reencrypt-secrets`
+    `    (--company-code <CODE> | --company-id <UUID> | --all-companies)`
 """
 
 from __future__ import annotations
@@ -38,6 +40,8 @@ from app.core.exceptions import (
     ConflictError,
     DomainValidationError,
     NotFoundError,
+    SecretDecryptionError,
+    SecretEncryptionConfigError,
 )
 from app.core.plugins import PluginLoadError, get_plugin_runtime_gate, set_plugin_runtime_gate
 from app.core.tenancy import company_context
@@ -45,12 +49,18 @@ from app.modules.masterdata import service as masterdata_service
 from app.platform.plugins import loader
 from app.platform.plugins import service as plugins_service
 from app.platform.plugins.schemas import CompanyPluginRead, CompanyPluginUpdate
+from app.plugins.tw_einvoice import service as tw_einvoice_service
 
 logger = logging.getLogger("app.cli.manage_plugins")
 
 PLUGIN_ADMIN_ACTOR = ActorContext(
     user_id=uuid.UUID("00000000-0000-0000-0000-000000000005"),
     permission_codes=frozenset({"platform.plugin.read", "platform.plugin.manage"}),
+    is_system_actor=True,
+)
+PLUGIN_SECRET_REENCRYPT_ACTOR = ActorContext(
+    user_id=uuid.UUID("00000000-0000-0000-0000-000000000016"),
+    permission_codes=frozenset({"tw_einvoice.config.manage"}),
     is_system_actor=True,
 )
 
@@ -218,6 +228,50 @@ async def configure_plugin(
         return await _run(db_session)
 
 
+async def reencrypt_plugin_secrets(
+    *,
+    company_code: str | None = None,
+    company_id: uuid.UUID | None = None,
+    all_companies: bool = False,
+    session: AsyncSession | None = None,
+) -> tuple[int, int]:
+    """Re-encrypt stored plugin secrets (`tw_einvoice`) under active primary `MultiFernet` key."""
+    _ensure_plugins_loaded()
+    if all_companies and (company_code is not None or company_id is not None):
+        raise DomainValidationError("Cannot combine --all-companies with company_code/company_id.")
+    if not all_companies and company_code is None and company_id is None:
+        raise DomainValidationError("Provide --company-code, --company-id, or --all-companies.")
+
+    async def _run(s: AsyncSession) -> tuple[int, int]:
+        if all_companies:
+            companies = await masterdata_service.list_companies_unchecked(s)
+            targets = sorted(((c.id, c.code) for c in companies), key=lambda item: item[1])
+            total_updated = 0
+            failures: list[str] = []
+            for cid, ccode in targets:
+                try:
+                    with actor_context(PLUGIN_SECRET_REENCRYPT_ACTOR), company_context(cid):
+                        total_updated += await tw_einvoice_service.reencrypt_gateway_secrets(s)
+                except (ConflictError, SecretDecryptionError) as exc:
+                    failures.append(f"{ccode} ({cid}): {exc}")
+            if failures:
+                raise ConflictError(
+                    f"Re-encrypted {total_updated} secret(s) across {len(targets)} company(ies), "
+                    f"but {len(failures)} company(ies) failed: {'; '.join(failures)}"
+                )
+            return len(targets), total_updated
+
+        cid = await _resolve_company_id(s, company_code=company_code, company_id=company_id)
+        with actor_context(PLUGIN_SECRET_REENCRYPT_ACTOR), company_context(cid):
+            updated = await tw_einvoice_service.reencrypt_gateway_secrets(s)
+        return 1, updated
+
+    if session is not None:
+        return await _run(session)
+    async with get_session_factory()() as db_session:
+        return await _run(db_session)
+
+
 def _parse_json_config(raw: str | None) -> dict[str, Any] | None:
     if raw is None:
         return None
@@ -279,6 +333,18 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     )
     toggle_group.add_argument(
         "--disable", dest="toggle_enable", action="store_false", help="Also disable."
+    )
+
+    # reencrypt-secrets
+    p_reenc = subparsers.add_parser(
+        "reencrypt-secrets",
+        help="Encrypt plaintext or re-encrypt plugin secrets (tw_einvoice) under primary key.",
+    )
+    _add_company_args(p_reenc)
+    p_reenc.add_argument(
+        "--all-companies",
+        action="store_true",
+        help="Re-encrypt plugin secrets across every company.",
     )
 
     return parser.parse_args(argv)
@@ -353,6 +419,16 @@ async def _main(argv: list[str] | None = None, *, dispose: bool = True) -> int:
                 f"Configured plugin '{res.plugin_name}': "
                 f"is_enabled={res.is_enabled} config={json.dumps(res.config)}"
             )
+        elif args.subcommand == "reencrypt-secrets":
+            scanned, updated = await reencrypt_plugin_secrets(
+                company_code=args.company_code,
+                company_id=args.company_id,
+                all_companies=args.all_companies,
+            )
+            print(
+                f"Re-encrypted plugin gateway secrets across {scanned} company(ies): "
+                f"{updated} secret(s) updated."
+            )
         else:
             print(f"Unknown subcommand: {args.subcommand}", file=sys.stderr)
             return 1
@@ -363,6 +439,8 @@ async def _main(argv: list[str] | None = None, *, dispose: bool = True) -> int:
         NotFoundError,
         ActionDeniedError,
         PluginLoadError,
+        SecretEncryptionConfigError,
+        SecretDecryptionError,
         ValueError,
     ) as exc:
         print(f"manage_plugins error: {exc}", file=sys.stderr)

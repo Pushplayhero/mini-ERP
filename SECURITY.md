@@ -2,13 +2,13 @@
 
 ## Slice D.5 baseline
 
-The current authentication and authorization threat model is documented in
+The current authentication, authorization, tenancy, and plugin threat model is documented in
 [`docs/security/threat-model.md`](docs/security/threat-model.md), and the
-report-only scanner rules are in
-[`docs/security/scan-policy.md`](docs/security/scan-policy.md). These documents
-describe the Phase 1 trust boundaries and evidence requirements; they do not
-claim that the D.5 scan has passed. The existing trusted-plugin policy and
-reporting guidance below remain authoritative.
+Hybrid D.5 Security Gate policy is in
+[`docs/security/scan-policy.md`](docs/security/scan-policy.md). Slice D.5 is
+closed under the owner-approved Hybrid Gate (**PASSED** and maintained through
+`v0.4.0-taiwan` across **361 tracked files**; see `HANDOFF.md` for full evidence).
+The existing trusted-plugin policy and reporting guidance below remain authoritative.
 
 ## Plugin trust model (master-plan §10.3, ADR-006, ADR-010)
 
@@ -45,7 +45,7 @@ deliberate, documented design choice, not an oversight:
   passed to handlers are public API surface for plugin authors; breaking
   changes to either are treated as breaking releases.
 
-## What Phase 2, Phase 3 & Staging Hardening implemented (ADR-009 through ADR-018)
+## What Phase 2, Phase 3, Staging Hardening & Phase 4 implemented (ADR-009 through ADR-019)
 
 - **Identity & session hardening (ADR-009, ADR-018)**: Bearer session auth enforces `extra="forbid"` on `LoginRequest`/`SwitchCompanyRequest`, locks session rows (`FOR UPDATE` + `populate_existing=True`) on `switch_company`/`rotate_session`/`logout`/`logout_all`, enforces idle timeout (`MINI_ERP_SESSION_IDLE_TIMEOUT_MINUTES`, throttled `last_active_at` touches), per-user active session concurrency caps (`MINI_ERP_SESSION_MAX_ACTIVE_PER_USER`), `ip_address`/`user_agent` capture, atomic `/auth/rotate` preserving absolute `expires_at`, `/auth/logout-all` panic revocation, `Cache-Control: no-store` / `Pragma: no-cache` on `/auth/*`, operator cleanup CLI (`app/cli/manage_sessions.py`), and re-verifies session expiry and active user status (`403 UserDisabledError` / `401 InvalidSessionError`) across **161** application `APIRoute`s (`4 Public / 4 Authenticated / 153 RequiresPermission / 0 invalid`) and 101 seeded catalog permissions.
 - **Plugin governance (ADR-010)**: Phase 2 added a deterministic Kahn topological plugin loader (with SemVer range compatibility, entry-point discovery, and dependency declarations), per-company tenant enablement and JSONB configuration governance (`/api/v1/plugins`, `company_plugins`), and CI-enforced import-linter contracts ensuring plugins touch only public service/schemas layers rather than internal ORM models or routers. Untrusted code sandboxing remains a deliberate non-goal (plugins are trusted in-process code). See `app/plugins/README.md` for details.
@@ -60,12 +60,12 @@ deliberate, documented design choice, not an oversight:
 - **Phase 4 Taiwan Localization Controls (ADR-019)**:
   - **Tenant HTTP & Service Gating (`app/core/plugin_routing.py`)**: All **28** `/api/v1/tw/{einvoice,tax,reports}/*` routes carry `RequirePluginEnabled(...)` plus exact `RequiresPermission(...)` markers (verified at startup by `_validate_plugin_routers` and `_classify_routes_or_crash`); disabled tenants receive fail-closed `403 PluginDisabledError` and zero cross-plugin side effects.
   - **10 Additional Forced-RLS Single-Tenant Tables**: Migration `0020_phase4_taiwan_localization.py` expands forced `tenant_isolation_policy` coverage under `mini_erp_app` from **44** to **54** single-tenant tables (`tw_einvoice_*`, `tw_tax_*`, `tw_report_account_mappings`).
-  - **Encrypted Gateway Credentials & Input Validation**: `tw_einvoice_gateway_configs.encrypted_api_secret` (`TEXT`) encrypts API credentials via `app.core.crypto` (`enc:v1:`, with `POST /gateway-config/rotate-secret` rotation) without plaintext API readback and blocks SSRF/credential `api_endpoint`s; `tw_reports` validates `account_id` ownership and natural statement-section compatibility against the active company (`422`); and CSV exports sanitize formula prefixes, leading invisible Unicode characters, and quote wrappers via `sanitize_csv_cell` while preserving clean signed decimals.
+  - **Encrypted Gateway Credentials & Input Validation**: `tw_einvoice_gateway_configs.encrypted_api_secret` (`TEXT`) encrypts API credentials via `app.core.crypto` (`enc:v1:`, with HTTP `POST /api/v1/tw/einvoice/gateway-config/rotate-secret` and cross-tenant CLI `app/cli/manage_plugins.py reencrypt-secrets --all-companies` rotation covering even disabled tenants) without plaintext API readback and blocks SSRF/credential `api_endpoint`s; `tw_reports` validates `account_id` ownership and natural statement-section compatibility against the active company (`422`); and CSV exports sanitize formula prefixes, leading invisible Unicode characters, and quote wrappers via `sanitize_csv_cell` while preserving clean signed decimals.
 
 ## Reporting a vulnerability
 
-This is a Phase 1 educational/reference kernel, not (yet) a project with a
-formal disclosure process or security contact. Do not publish sensitive
+This is a reference modular-monolith ERP kernel (`v0.4.0-taiwan`), not yet a project with a
+formal disclosure SLA or dedicated security response team. Do not publish sensitive
 security findings, raw scanner output, source excerpts, credentials, or
 proofs of concept in a public issue. Send them only to an authorized project
 owner through a private security channel; if no private channel is available,

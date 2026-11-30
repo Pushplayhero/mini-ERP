@@ -30,7 +30,7 @@ from collections.abc import Iterator
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from tests.sales._helpers import (
     confirm_order,
     create_company,
@@ -53,6 +53,7 @@ from app.core.plugins import (
     PluginDependency,
     PluginManifest,
 )
+from app.core.tenancy import company_context
 from app.modules.masterdata import service as masterdata_service
 from app.modules.masterdata.schemas import CompanyCreate
 from app.platform.plugins import loader
@@ -371,3 +372,250 @@ async def test_plugin_admin_actor_least_privilege(db_session: AsyncSession) -> N
             db_session,
             CompanyCreate(code="UNAUTH", name="Unauth Co", functional_currency_code="TWD"),
         )
+
+
+@pytest.mark.asyncio
+async def test_plugin_secret_reencrypt_actor_least_privilege(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """PLUGIN_SECRET_REENCRYPT_ACTOR cannot mutate plugin enablement or create companies."""
+    with (
+        actor_context(manage_plugins.PLUGIN_SECRET_REENCRYPT_ACTOR),
+        pytest.raises(ActionDeniedError, match="lacks permission 'masterdata.company.create'"),
+    ):
+        await masterdata_service.create_company(
+            db_session,
+            CompanyCreate(code="UNAUTH2", name="Unauth Co 2", functional_currency_code="TWD"),
+        )
+
+    code = f"CMP_{uuid.uuid4().hex[:6].upper()}"
+    cid = await create_company(client, code)
+    from app.platform.plugins import service as plugins_service
+    from app.platform.plugins.schemas import CompanyPluginUpdate
+
+    with (
+        actor_context(manage_plugins.PLUGIN_SECRET_REENCRYPT_ACTOR),
+        company_context(cid),
+        pytest.raises(ActionDeniedError, match="lacks permission 'platform.plugin.manage'"),
+    ):
+        await plugins_service.update_company_plugin(
+            db_session, "tw_einvoice", CompanyPluginUpdate(is_enabled=True)
+        )
+
+
+@pytest.mark.asyncio
+async def test_manage_plugins_reencrypt_secrets_all_companies_and_disabled_tenant(
+    client: AsyncClient,
+    db_engine: AsyncEngine,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CLI `reencrypt-secrets` rotates retired keys for both enabled and disabled tenants."""
+    from cryptography.fernet import Fernet
+    from sqlalchemy import text
+    from tests._auth_helpers import setup_company_with_admin
+
+    from app.core.crypto import decrypt_secret, needs_reencryption
+    from app.core.settings import get_settings
+
+    key_old = Fernet.generate_key().decode("ascii")
+    key_new = Fernet.generate_key().decode("ascii")
+
+    monkeypatch.setenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", key_old)
+    get_settings.cache_clear()
+    try:
+        code1 = f"RE1_{uuid.uuid4().hex[:4].upper()}"
+        code2 = f"RE2_{uuid.uuid4().hex[:4].upper()}"
+        co1 = await setup_company_with_admin(client, code=code1)
+        co2 = await setup_company_with_admin(client, code=code2)
+        for co, sec in ((co1, "einv-secret-active"), (co2, "einv-secret-disabled")):
+            assert (
+                await client.patch(
+                    "/api/v1/plugins/tw_einvoice", json={"is_enabled": True}, headers=co.headers
+                )
+            ).status_code == 200
+            assert (
+                await client.put(
+                    "/api/v1/tw/einvoice/gateway-config",
+                    json={
+                        "seller_tax_id": "22099131",
+                        "seller_name": "Rotation Test Ltd.",
+                        "gateway_mode": "mock_vac",
+                        "api_endpoint": "https://vac.example.tw/mig40",
+                        "api_secret": sec,
+                    },
+                    headers=co.headers,
+                )
+            ).status_code == 200
+
+        # Disable tw_einvoice on co2 before key rotation; secret remains stored at rest
+        assert (
+            await client.patch(
+                "/api/v1/plugins/tw_einvoice", json={"is_enabled": False}, headers=co2.headers
+            )
+        ).status_code == 200
+
+        # Deploy overlapping [key_new, key_old]
+        monkeypatch.setenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", f"{key_new},{key_old}")
+        get_settings.cache_clear()
+
+        scanned, updated = await manage_plugins.reencrypt_plugin_secrets(
+            all_companies=True, session=db_session
+        )
+        assert scanned == 2
+        assert updated == 2
+
+        # Idempotent rerun performs 0 writes
+        rc = await manage_plugins._main(["reencrypt-secrets", "--all-companies"], dispose=False)
+        assert rc == 0
+        scanned2, updated2 = await manage_plugins.reencrypt_plugin_secrets(
+            all_companies=True, session=db_session
+        )
+        assert scanned2 == 2
+        assert updated2 == 0
+
+        # Single-company flag + error validation
+        rc_single = await manage_plugins._main(
+            ["reencrypt-secrets", "--company-code", code1], dispose=False
+        )
+        assert rc_single == 0
+        with pytest.raises(DomainValidationError, match="Cannot combine --all-companies"):
+            await manage_plugins.reencrypt_plugin_secrets(
+                company_code=code1, all_companies=True, session=db_session
+            )
+        assert (
+            await manage_plugins._main(
+                ["reencrypt-secrets", "--company-code", "MISSING_CO_999"], dispose=False
+            )
+            != 0
+        )
+
+        # Missing target flags must fail closed
+        with pytest.raises(DomainValidationError, match="--all-companies"):
+            await manage_plugins.reencrypt_plugin_secrets(session=db_session)
+        assert await manage_plugins._main(["reencrypt-secrets"], dispose=False) == 1
+
+        # Retire key_old completely: both enabled and disabled tenant secrets still decrypt!
+        monkeypatch.setenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", key_new)
+        get_settings.cache_clear()
+
+        async with db_engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    text("SELECT company_id, encrypted_api_secret FROM tw_einvoice_gateway_configs")
+                )
+            ).all()
+        by_company = {cid: str(ct) for cid, ct in rows}
+        assert decrypt_secret(by_company[co1.company_id]) == "einv-secret-active"
+        assert decrypt_secret(by_company[co2.company_id]) == "einv-secret-disabled"
+        assert needs_reencryption(by_company[co1.company_id]) is False
+        assert needs_reencryption(by_company[co2.company_id]) is False
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_manage_plugins_reencrypt_secrets_partial_fault_isolation_and_bad_key(
+    client: AsyncClient,
+    db_engine: AsyncEngine,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`--all-companies` finishes healthy tenants despite corrupted rows and catches bad keys."""
+    from cryptography.fernet import Fernet
+    from sqlalchemy import text
+    from tests._auth_helpers import setup_company_with_admin
+
+    from app.core.crypto import decrypt_secret, needs_reencryption
+    from app.core.settings import get_settings
+
+    key_old = Fernet.generate_key().decode("ascii")
+    key_new = Fernet.generate_key().decode("ascii")
+
+    monkeypatch.setenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", key_old)
+    get_settings.cache_clear()
+    try:
+        # Sort order guarantees AAA_BAD is scanned before ZZZ_GOOD.
+        code_bad = f"AAA_BAD_{uuid.uuid4().hex[:4].upper()}"
+        code_good = f"ZZZ_GOOD_{uuid.uuid4().hex[:4].upper()}"
+        co_bad = await setup_company_with_admin(client, code=code_bad)
+        co_good = await setup_company_with_admin(client, code=code_good)
+
+        for co, sec in ((co_bad, "bad-tenant-secret"), (co_good, "good-tenant-secret")):
+            assert (
+                await client.patch(
+                    "/api/v1/plugins/tw_einvoice", json={"is_enabled": True}, headers=co.headers
+                )
+            ).status_code == 200
+            assert (
+                await client.put(
+                    "/api/v1/tw/einvoice/gateway-config",
+                    json={
+                        "seller_tax_id": "22099131",
+                        "seller_name": "Fault Isolation Ltd.",
+                        "gateway_mode": "mock_vac",
+                        "api_endpoint": "https://vac.example.tw/mig40",
+                        "api_secret": sec,
+                    },
+                    headers=co.headers,
+                )
+            ).status_code == 200
+
+        # Corrupt co_bad's ciphertext so decryption fails when rotating
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE tw_einvoice_gateway_configs "
+                    "SET encrypted_api_secret = 'enc:v1:corrupted-ciphertext' "
+                    "WHERE company_id = :cid"
+                ),
+                {"cid": str(co_bad.company_id)},
+            )
+
+        monkeypatch.setenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", f"{key_new},{key_old}")
+        get_settings.cache_clear()
+
+        with pytest.raises(ConflictError) as exc_info:
+            await manage_plugins.reencrypt_plugin_secrets(all_companies=True, session=db_session)
+        err_msg = str(exc_info.value)
+        assert code_bad in err_msg
+        assert str(co_bad.company_id) in err_msg
+        assert "1 secret(s)" in err_msg
+
+        # Healthy tenant (co_good) MUST still have been rotated cleanly despite co_bad failing!
+        monkeypatch.setenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", key_new)
+        get_settings.cache_clear()
+        async with db_engine.connect() as conn:
+            good_ct = (
+                await conn.execute(
+                    text(
+                        "SELECT encrypted_api_secret FROM tw_einvoice_gateway_configs "
+                        "WHERE company_id = :cid"
+                    ),
+                    {"cid": str(co_good.company_id)},
+                )
+            ).scalar_one()
+        assert decrypt_secret(str(good_ct)) == "good-tenant-secret"
+        assert needs_reencryption(str(good_ct)) is False
+
+        # Production-like env with unset keys -> clean exit code 1 (SecretEncryptionConfigError)
+        monkeypatch.setenv("APP_ENVIRONMENT", "production")
+        monkeypatch.delenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", raising=False)
+        get_settings.cache_clear()
+        rc_missing_key = await manage_plugins._main(
+            ["reencrypt-secrets", "--company-code", code_good], dispose=False
+        )
+        assert rc_missing_key == 1
+
+        # Malformed encryption key config -> clean exit code 1 (Settings ValidationError caught)
+        monkeypatch.delenv("APP_ENVIRONMENT", raising=False)
+        monkeypatch.setenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", "not-a-valid-fernet-key")
+        get_settings.cache_clear()
+        rc_bad_key = await manage_plugins._main(
+            ["reencrypt-secrets", "--company-code", code_good], dispose=False
+        )
+        assert rc_bad_key == 1
+    finally:
+        monkeypatch.delenv("APP_ENVIRONMENT", raising=False)
+        monkeypatch.delenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", raising=False)
+        get_settings.cache_clear()

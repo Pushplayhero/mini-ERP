@@ -10,7 +10,7 @@ from decimal import Decimal
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from tests._auth_helpers import setup_company_with_admin
 from tests.ledger._helpers import create_account, create_current_posting_periods
 from tests.sales._helpers import (
@@ -666,3 +666,99 @@ async def _assert_workflow_approval_preserved_across_einv_block(
     assert (
         await client.post(f"/api/v1/receivables/invoices/{ar_inv_id}/void", headers=owner_headers)
     ).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_reencrypt_gateway_secrets_handles_plaintext_and_undecryptable(
+    client: AsyncClient,
+    db_engine: AsyncEngine,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`reencrypt_gateway_secrets` upgrades plaintext/retired keys and fails closed on garbage."""
+    import uuid
+
+    from cryptography.fernet import Fernet
+
+    from app.core.authorization import ActorContext, actor_context
+    from app.core.exceptions import ConflictError
+    from app.core.settings import get_settings
+    from app.core.tenancy import company_context
+    from app.plugins.tw_einvoice import service as einv_service
+
+    co = await setup_company_with_admin(client)
+    await _enable_tw_einvoice(client, co.headers)
+    await _setup_seller_gateway(client, co.headers, api_secret="initial-secret")
+    # Disable plugin — reencrypt_gateway_secrets must still succeed
+    assert (
+        await client.patch(
+            "/api/v1/plugins/tw_einvoice", json={"is_enabled": False}, headers=co.headers
+        )
+    ).status_code == 200
+
+    # Inject legacy plaintext directly to verify plaintext upgrade
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE tw_einvoice_gateway_configs SET encrypted_api_secret = 'legacy-plain'"
+                " WHERE company_id = :cid"
+            ),
+            {"cid": str(co.company_id)},
+        )
+
+    actor = ActorContext(
+        user_id=uuid.UUID("00000000-0000-0000-0000-000000000016"),
+        permission_codes=frozenset({"tw_einvoice.config.manage"}),
+        is_system_actor=True,
+    )
+    with actor_context(actor), company_context(co.company_id):
+        assert await einv_service.reencrypt_gateway_secrets(db_session) == 1
+        assert await einv_service.reencrypt_gateway_secrets(db_session) == 0
+
+    # Wrong key -> ConflictError (and releases FOR UPDATE transaction)
+    other_key = Fernet.generate_key().decode("ascii")
+    monkeypatch.setenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", other_key)
+    get_settings.cache_clear()
+    try:
+        with (
+            actor_context(actor),
+            company_context(co.company_id),
+            pytest.raises(ConflictError, match="cannot be decrypted"),
+        ):
+            await einv_service.reencrypt_gateway_secrets(db_session)
+        assert not db_session.in_transaction()
+
+        # Production-like environment with unset keys -> SecretEncryptionConfigError rolls back tx
+        from app.core.exceptions import SecretEncryptionConfigError
+
+        monkeypatch.setenv("APP_ENVIRONMENT", "production")
+        monkeypatch.delenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", raising=False)
+        get_settings.cache_clear()
+        with (
+            actor_context(actor),
+            company_context(co.company_id),
+            pytest.raises(SecretEncryptionConfigError),
+        ):
+            await einv_service.reencrypt_gateway_secrets(db_session)
+        assert not db_session.in_transaction()
+
+        # rotate_gateway_secret with NULL encrypted_api_secret commits & releases FOR UPDATE lock
+        monkeypatch.delenv("APP_ENVIRONMENT", raising=False)
+        get_settings.cache_clear()
+        await _enable_tw_einvoice(client, co.headers)
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE tw_einvoice_gateway_configs SET encrypted_api_secret = NULL "
+                    "WHERE company_id = :cid"
+                ),
+                {"cid": str(co.company_id)},
+            )
+        with actor_context(actor), company_context(co.company_id):
+            rotated_cfg = await einv_service.rotate_gateway_secret(db_session)
+            assert rotated_cfg.has_api_secret is False
+        assert not db_session.in_transaction()
+    finally:
+        monkeypatch.delenv("APP_ENVIRONMENT", raising=False)
+        monkeypatch.delenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", raising=False)
+        get_settings.cache_clear()

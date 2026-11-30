@@ -51,11 +51,12 @@ make seed
 make demo
 make demo-platform
 make demo-suites
+make demo-taiwan
 make check
 ```
 
 `make bootstrap` 是首次安裝時用來建立初始管理員帳號與租戶公司的指令。
-`make seed` 灌入展示資料集（支援冪等重複執行）。`make demo` 透過 live REST API 執行完整的 O2C 訂單生命週期走訪，`make demo-platform` 展示 Phase 2 平台治理功能（外掛動態切換、自訂欄位動態驗證與多級 SoD 審批工作流），`make demo-suites` 則走訪 Phase 3 完整商業套件閉環（採購與應付沖銷 -> Landed Cost 與 MWA 成本結算 -> 多階 BOM 環路防護／MRP 淨需求／工單 `1310` WIP 結轉 -> 銷售出貨與試算表平衡）。另可參閱 [CHANGELOG.md](CHANGELOG.md)、[`v0.2.0-platform` 發布說明](docs/releases/v0.2.0-platform.md) 與 [`v0.3.0-suites` 發布說明](docs/releases/v0.3.0-suites.md)。
+`make seed` 灌入展示資料集（支援冪等重複執行）。`make demo` 透過 live REST API 執行完整的 O2C 訂單生命週期走訪，`make demo-platform` 展示 Phase 2 平台治理功能（外掛動態切換、自訂欄位動態驗證與多級 SoD 審批工作流），`make demo-suites` 則走訪 Phase 3 完整商業套件閉環（採購與應付沖銷 -> Landed Cost 與 MWA 成本結算 -> 多階 BOM 環路防護／MRP 淨需求／工單 `1310` WIP 結轉 -> 銷售出貨與試算表平衡），`make demo-taiwan` 則走訪 Phase 4 台灣本地化（外掛租戶隔離閘道、`MOCK_VAC` 加密閘道、MIG 4.0 `F0401`/`G0401` 電子發票、`1260`/`2204` 稅額自動重分類、401 留抵結轉與 81-byte BLTXT 匯出、以及 EAS/T-IFRS BOM CSV 報表）。另可參閱 [CHANGELOG.md](CHANGELOG.md)、[`v0.2.0-platform` 發布說明](docs/releases/v0.2.0-platform.md)、[`v0.3.0-suites` 發布說明](docs/releases/v0.3.0-suites.md) 與 [`v0.4.0-taiwan` 發布說明](docs/releases/v0.4.0-taiwan.md)。
 
 `make test` 會針對短暫的 PostgreSQL 容器執行完整的測試套件。
 Docker-compose 流程（`make up` + `make bootstrap` + `make seed` + `make demo`）是端到端測試的參考工作流程。
@@ -138,9 +139,10 @@ uv run python -m app.cli.seed_demo
 DEMO_BASE_URL=http://127.0.0.1:8000 uv run python -m app.cli.demo_o2c
 DEMO_BASE_URL=http://127.0.0.1:8000 uv run python -m app.cli.demo_platform
 DEMO_BASE_URL=http://127.0.0.1:8000 uv run python -m app.cli.demo_suites
+DEMO_BASE_URL=http://127.0.0.1:8000 uv run python -m app.cli.demo_taiwan
 ```
 
-`seed_demo` 直接連接 PostgreSQL；`demo_o2c`、`demo_platform` 與 `demo_suites` 皆是 HTTP client，
+`seed_demo` 直接連接 PostgreSQL；`demo_o2c`、`demo_platform`、`demo_suites` 與 `demo_taiwan` 皆是 HTTP client，
 因此必須先有正在執行的 uvicorn server。
 
 ## 架構
@@ -195,10 +197,10 @@ graph TB
 `publish()`/replay 依然能驗證它的 schema、依然會產生一筆 outbox
 紀錄，但「confirmed」這件事本身目前不會觸發任何反應；真正的
 ledger/inventory 反應發生在下游的 `ship` 動作。`goods_shipped`
-比較特別：event bus 會在**同一個交易**內把它分派給**兩個**訂閱者，而且
-**訂閱順序是規範性的、不是隨意的**（ADR-007 Decision 1）——
-`inventory`（扣庫存）會先於 `ledger.posting`（過 Dr COGS / Cr
-Inventory）執行，「先搬貨、再記帳」；不管順序為何，兩者都還是會一起
+比較特別：event bus 會在**同一個交易**內把它分派給**三個**訂閱者，而且
+**訂閱順序是規範性的、不是隨意的**（ADR-007 Decision 1、ADR-016 Decision 1）——
+`inventory`（扣庫存）先行、`costing`（更新 MWA 成本子帳）居次、`ledger.posting`
+（過 Dr COGS / Cr Inventory）最後，「先搬貨、再計價、最後記帳」；不管順序為何，三者都還是會一起
 commit 或一起 rollback，但順序決定了 `ship` 失敗時，是哪個 handler
 的例外被歸咎為失敗原因。完整的 O2C 流程：訂單確認 → 出貨（過
 COGS/Inventory、扣庫存）→ `receivables` 開發票（過 AR/Revenue）→
@@ -387,18 +389,17 @@ binary，一樣是真的 Postgres，只是不需要容器執行環境。不管�
 修改資料列的 service function，都會先透過這個被 hook 過濾過的
 `SELECT` 把資料撈出來一次（例如 `receivables.service.get_invoice`），
 所以在任何寫入動作被嘗試之前，那一列資料根本就是「不可見」的——
-「屬於別家公司」跟「根本不存在」在設計上刻意做成無法區分。寫入本身
-是靠慣例保護、不是靠這個 hook：每一個 `INSERT` 的 `company_id` 都是
-從 `require_current_company_id()` 蓋上去的，絕不會來自 client
-輸入——`*Create` 這些 schema 根本沒有 `company_id` 欄位，所以現在就
-沒有任何方法能把它偷塞進 request body 裡。存取受 `platform.permissions`
-的 Bearer Session 與精細權限檢查所保護。
+「屬於別家公司」跟「根本不存在」在設計上刻意做成無法區分。寫入則同時受應用層與資料庫層雙重保護：
+每一個 `INSERT` 的 `company_id` 都是從 `require_current_company_id()` 蓋上去的，絕不會來自 client
+輸入（`*Create` 這些 schema 根本沒有 `company_id` 欄位），且 PostgreSQL 強制列級安全性
+（Forced RLS，`mini_erp_app` / `NOBYPASSRLS` 角色上的 `tenant_isolation_policy`）已在全系統
+**54 張單租戶表**強制驗證 `company_id = current_setting('app.current_company_id')`（`ADR-018` / `ADR-019`）。
+存取受 `platform.permissions` 的 Bearer Session 與精細權限檢查所保護。
 
 **金額（Money）。** 每一個金額欄位都是 `NUMERIC(20, 6)`；
 `exchange_rates.rate` 是 `NUMERIC(20, 10)` 並帶一個 `rate_date`
-（Phase 1 實務上只支援台幣——`masterdata.schemas.CustomerCreate`/
-`CompanyCreate` 有強制檢查——但多幣別的 schema 已經為 Phase 3
-準備好了）。每個模組的每一個金額欄位，都在 Pydantic schema 層做
+（目前驗證層維持台幣為主——`masterdata.schemas.CustomerCreate`/
+`CompanyCreate` 有強制檢查——多幣別 schema 已就緒以銜接 Phase 5 多幣別重估）。每個模組的每一個金額欄位，都在 Pydantic schema 層做
 round-half-even（銀行家捨入法），不是丟給 DB 隱含轉型：傳票行金額
 （`ledger.schemas`）跟應收帳款的收款/沖款金額
 （`receivables.schemas`）從 Week 6 或更早就是這樣；
@@ -435,18 +436,18 @@ ADR-002，說明這是刻意的、逐領域決定的取捨，跟同樣有維護�
 分別訂閱了 `sales.goods_shipped`、`purchase.goods_received` 與 `mrp.*` 事件，用來異動庫存與維護 MWA 成本子帳——
 對實體貨物流轉與生產領退入庫事件來說，**訂閱順序是規範性的、不是隨意的**（ADR-007 Decision 1、ADR-014 Decision 4、ADR-016 Decision 1、ADR-017 Decision 2）：
 `inventory` 先行、接著 `costing` 更新 MWA 成本子帳、最後 `ledger.posting` 過帳（出貨過 `Dr 5000 COGS / Cr 1300 Inventory`、驗收入庫過 `Dr 1300 Inventory / Cr 2110 Accrued Purchases`、MRP 領退完工入庫過 `1300` <-> `1310`），「先搬貨、再計價、最後記帳」。
-兩者都在跟 publish 同一個交易裡執行，所以不管順序為何都會一起 commit 或一起
+三者都在跟 publish 同一個交易裡執行，所以不管順序為何都會一起 commit 或一起
 rollback；順序只影響 `ship` 或 `receive` 失敗時，是哪個 handler 的例外被歸咎為
 失敗原因。`app.cli.replay_outbox` 會把任何 `dispatched_at IS NULL`
 的 `outbox` 列，直接重新分派給它的 handler。
 
 **Plugins。** In-process、沒有沙箱——跟 Odoo 一樣的信任模型（見
 `SECURITY.md`）：plugin 是管理者自己選擇安裝的程式碼，不是不受信任
-的第三方輸入。插件宣告 `PluginManifest`（`app/core/plugins.py`），並透過
+的第三方輸入。插件宣告 `PluginManifest`（`app/core/plugins.py`，自 `ADR-019` 起亦支援宣告式 `permissions` 與 HTTP `routers`），並透過
 確定性 Kahn 拓撲排序載入器（`app/platform/plugins/loader.py`）進行動態探索與啟動。
-各公司的啟用狀態與 JSONB 設定（例如 `credit_limit.grace_amount`）儲存在
+各公司的啟用狀態與 JSONB 設定（例如 `credit_limit.grace_amount`、`tw_tax`、`tw_einvoice`、`tw_reports`）儲存在
 `company_plugins` 表，透過 `/api/v1/plugins`（及 `app/cli/manage_plugins.py`）進行治理，
-並在業務交易執行時由 `PluginRuntimeGate` 強制把關。Import-linter 嚴格限制插件只能引用模組的
+並在業務交易執行時由 `PluginRuntimeGate`、在插件 HTTP 路由上由 `RequirePluginEnabled`（`app/core/plugin_routing.py`）強制把關。Import-linter 嚴格限制插件只能引用模組的
 公開 `service` 與 `schemas` 層，禁止直接 import 內部 ORM model 或 router（ADR-010）。
 
 **Custom fields（自訂欄位）。** 15 大主要租戶範圍交易實體（`Customer`、`Supplier`、`Product`、
@@ -496,7 +497,7 @@ app/
 │   ├── workflow/     # ADR-012 workflow 定義/實例服務、執行期審批閘門、/api/v1/workflows router
 │   └── integration/  # ADR-013 webhooks、outbox worker、批次引擎、/api/v1/integrations router
 ├── plugins/          # credit_limit.py ＋ Phase 4 台灣本地化（tw_common、tw_einvoice、tw_tax、tw_reports）
-├── cli/              # bootstrap_admin、manage_companies、manage_reference_data、manage_plugins、manage_custom_fields、manage_workflows、manage_integrations、manage_sessions、run_outbox_worker、seed_demo、demo_o2c、demo_platform、demo_suites、replay_outbox、rebuild_ar_balances、rebuild_ap_balances、rebuild_stock_summary、rebuild_cost_summaries、rebuild_mrp_balances
+├── cli/              # bootstrap_admin、manage_companies、manage_reference_data、manage_plugins、manage_custom_fields、manage_workflows、manage_integrations、manage_sessions、run_outbox_worker、seed_demo、demo_o2c、demo_platform、demo_suites、demo_taiwan、replay_outbox、rebuild_ar_balances、rebuild_ap_balances、rebuild_stock_summary、rebuild_cost_summaries、rebuild_mrp_balances
 └── main.py           # FastAPI app、最外層 CORS + AuthenticationMiddleware、執行期安全驗證、路由分類、例外處理、router 掛載
 alembic/               # async migration；唯一真實來源是 app.core.settings
 scripts/               # secret_scan.py（ADR-018）、d5_security_gate.py
@@ -515,9 +516,8 @@ tests/
 
 `ruff check`（lint）→ `ruff format --check` → `mypy` → `import-linter`
 （模組獨立性契約——業務模組之間不能 import 彼此的 `models`/`service`，
-core 不能 import 業務模組或 plugins）→ `secret-scan`（`scripts/secret_scan.py --git-history`）
-→ 對著一個真的 Postgres service container 跑 `pytest`。跟 `make check`
-一模一樣的順序。見 `.github/workflows/ci.yml`。
+core 不能 import 業務模組或 plugins）→ `secret-scan`（CI 與 `make secret-scan` 執行 `scripts/secret_scan.py --git-history`；`make check` 執行工作目錄掃描 `scripts/secret_scan.py`）
+→ 對著一個真的 Postgres service container 跑 `pytest`。見 `.github/workflows/ci.yml`。
 
 ## 授權條款
 

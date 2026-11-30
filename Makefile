@@ -7,9 +7,10 @@
 #   make demo          # walk one order through the live API, print the ledger
 #   make demo-platform # walk Phase 2 plugins, customfields, and SoD workflows
 #   make demo-suites   # walk Phase 3 P2P, Costing, Multi-level MRP & O2C loop
+#   make demo-taiwan   # walk Phase 4 Taiwan E-Invoice, VAT 401 & EAS/T-IFRS
 #   make check         # the same ruff/mypy/lint-imports/pytest sequence CI runs
 
-.PHONY: up down bootstrap seed demo demo-platform demo-suites test secret-scan check clean
+.PHONY: up down bootstrap seed demo demo-platform demo-suites demo-taiwan test secret-scan check clean
 
 APP_PORT ?= 8000
 
@@ -73,6 +74,18 @@ demo-suites:
 	BOOTSTRAP_ADMIN_EMAIL="$${BOOTSTRAP_ADMIN_EMAIL:-$${DEMO_ADMIN_EMAIL}}" \
 	BOOTSTRAP_ADMIN_PASSWORD="$${BOOTSTRAP_ADMIN_PASSWORD:-$${DEMO_ADMIN_PASSWORD}}" \
 	uv run python -m app.cli.demo_suites
+
+# Walks Phase 4 Taiwan Localization (MIG 4.0 E-Invoice, 401 carry-forward & BLTXT,
+# and EAS / T-IFRS statutory reporting & BOM CSV exports) over live HTTP.
+demo-taiwan:
+	@if [ -z "$${BOOTSTRAP_ADMIN_EMAIL:-$$DEMO_ADMIN_EMAIL}" ] || [ -z "$${BOOTSTRAP_ADMIN_PASSWORD:-$$DEMO_ADMIN_PASSWORD}" ]; then \
+		echo "ERROR: BOOTSTRAP_ADMIN_EMAIL/PASSWORD (or DEMO_ADMIN_EMAIL/PASSWORD) must be set." >&2; \
+		exit 1; \
+	fi
+	DEMO_BASE_URL=http://localhost:$(APP_PORT) \
+	BOOTSTRAP_ADMIN_EMAIL="$${BOOTSTRAP_ADMIN_EMAIL:-$${DEMO_ADMIN_EMAIL}}" \
+	BOOTSTRAP_ADMIN_PASSWORD="$${BOOTSTRAP_ADMIN_PASSWORD:-$${DEMO_ADMIN_PASSWORD}}" \
+	uv run python -m app.cli.demo_taiwan
 
 test:
 	uv run pytest
