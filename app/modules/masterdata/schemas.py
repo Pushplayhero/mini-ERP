@@ -415,3 +415,40 @@ class ExchangeRateRead(BaseModel):
     to_currency_code: str
     rate: Decimal
     rate_date: date
+
+
+# ---------------------------------------------------------------------------
+# Read-only localization / plugin public snapshots (ADR-019)
+# ---------------------------------------------------------------------------
+
+
+class CompanySnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: uuid.UUID
+    code: str
+    name: str
+    functional_currency_code: str
+    custom_data: dict[str, Any]
+
+
+class PartnerSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: uuid.UUID
+    code: str
+    name: str
+    currency_code: str
+    custom_data: dict[str, Any]
+
+
+class AccountSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: uuid.UUID
+    code: str
+    name: str
+    type: AccountType
+    is_control: bool
+    is_active: bool
+    custom_data: dict[str, Any]

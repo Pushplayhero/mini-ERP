@@ -53,6 +53,7 @@ from app.modules.payables.models import (
 from app.modules.payables.schemas import (
     APAgingRow,
     VendorBillCreate,
+    VendorBillSnapshot,
     VendorPaymentAllocationIn,
     VendorPaymentCreate,
 )
@@ -710,3 +711,31 @@ async def get_ap_aging(
         )
     rows.sort(key=lambda r: r.supplier_code)
     return rows
+
+
+# ---------------------------------------------------------------------------
+# Localization / plugin read-only snapshot port (ADR-019)
+# ---------------------------------------------------------------------------
+
+
+async def get_vendor_bill_for_localization_unchecked(
+    session: AsyncSession, bill_id: uuid.UUID
+) -> VendorBillSnapshot:
+    """Return read-only vendor bill snapshot for active tenant without requiring AP HTTP RBAC."""
+    require_current_company_id()
+    bill = await load_bill_unchecked(session, bill_id)
+    return VendorBillSnapshot(
+        id=bill.id,
+        bill_no=bill.bill_no,
+        order_id=bill.order_id,
+        supplier_id=bill.supplier_id,
+        supplier_invoice_no=bill.supplier_invoice_no,
+        status=bill.status,
+        currency_code=bill.currency_code,
+        bill_date=bill.bill_date,
+        due_date=bill.due_date,
+        total=bill.total,
+        snapshot_supplier_code=bill.snapshot_supplier_code,
+        snapshot_supplier_name=bill.snapshot_supplier_name,
+        custom_data=dict(bill.custom_data),
+    )

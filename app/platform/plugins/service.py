@@ -20,7 +20,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.authorization import require_current_actor, require_permission
 from app.core.exceptions import ConflictError, DomainValidationError, NotFoundError
-from app.core.plugins import PluginLoadError, PluginManifest, plugin_config_context
+from app.core.plugins import (
+    PluginDisabledError,
+    PluginLoadError,
+    PluginManifest,
+    plugin_config_context,
+)
 from app.core.tenancy import require_current_company_id
 from app.modules.masterdata import service as masterdata_service
 from app.platform.plugins import loader
@@ -216,12 +221,11 @@ async def update_company_plugin(
     return _to_read_dto(manifest, target_row)
 
 
-async def execute_with_plugin_gate_unchecked(
+async def _resolve_plugin_state_and_config(
     session: AsyncSession,
     plugin_name: str,
-    invoke: Callable[[], Awaitable[None]],
-) -> None:
-    """Runtime execution gate evaluating tenant enablement and binding configuration."""
+) -> tuple[bool, BaseModel | None]:
+    """Evaluate active company's enablement flag and validated config model."""
     require_current_company_id()
 
     manifest = loader.get_loaded_plugin(plugin_name)
@@ -239,10 +243,9 @@ async def execute_with_plugin_gate_unchecked(
 
     is_enabled = row.is_enabled if row else manifest.default_enabled
     if not is_enabled:
-        return
+        return False, None
 
     raw_config = row.config if row else manifest.default_config_dict
-
     config_model: BaseModel | None = None
     if manifest.config_schema is not None:
         try:
@@ -251,6 +254,29 @@ async def execute_with_plugin_gate_unchecked(
             raise PluginLoadError(
                 f"Stored configuration for plugin {plugin_name!r} failed schema validation: {exc}"
             ) from exc
+    return True, config_model
 
-    with plugin_config_context(config_model):
+
+async def require_plugin_enabled_and_config_unchecked(
+    session: AsyncSession,
+    plugin_name: str,
+) -> BaseModel | None:
+    """Verify plugin is enabled for the active company or raise `PluginDisabledError`."""
+    is_enabled, config_model = await _resolve_plugin_state_and_config(session, plugin_name)
+    if not is_enabled:
+        raise PluginDisabledError(f"Plugin {plugin_name!r} is disabled for the active company.")
+    return config_model
+
+
+async def execute_with_plugin_gate_unchecked(
+    session: AsyncSession,
+    plugin_name: str,
+    invoke: Callable[[], Awaitable[None]],
+) -> None:
+    """Runtime execution gate evaluating tenant enablement and binding configuration."""
+    is_enabled, config_model = await _resolve_plugin_state_and_config(session, plugin_name)
+    if not is_enabled:
+        return
+
+    with plugin_config_context(config_model, plugin_name=plugin_name):
         await invoke()

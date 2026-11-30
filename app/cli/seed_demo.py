@@ -168,10 +168,12 @@ PRODUCT_SKU = "DEMO-SKU"
 _STANDARD_CHART = (
     ("1000", "Cash", AccountType.ASSET),
     ("1100", "Accounts Receivable", AccountType.ASSET),
+    ("1260", "Input VAT", AccountType.ASSET),
     ("1300", "Inventory", AccountType.ASSET),
     ("1310", "Work in Process", AccountType.ASSET),
     ("2000", "Accounts Payable", AccountType.LIABILITY),
     ("2110", "Accrued Purchases", AccountType.LIABILITY),
+    ("2204", "Output VAT", AccountType.LIABILITY),
     ("4000", "Revenue", AccountType.REVENUE),
     ("5000", "COGS", AccountType.EXPENSE),
     ("5110", "Purchase Price Variance", AccountType.EXPENSE),

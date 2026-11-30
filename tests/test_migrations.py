@@ -40,6 +40,7 @@ _BEFORE_MIGRATION_0016 = "f8a1b2c3d4e5"  # 0016's own down_revision (0015's revi
 _BEFORE_MIGRATION_0017 = "a9b1c2d3e4f5"  # 0017's own down_revision (0016's revision id)
 _BEFORE_MIGRATION_0018 = "b1c2d3e4f5a6"  # 0018's own down_revision (0017's revision id)
 _BEFORE_MIGRATION_0019 = "c2d3e4f5a6b7"  # 0019's own down_revision (0018's revision id)
+_BEFORE_MIGRATION_0020 = "d3e4f5a6b7c8"  # 0020's own down_revision (0019's revision id)
 
 EXPECTED_TABLES = {
     "companies",
@@ -106,6 +107,17 @@ EXPECTED_TABLES = {
     "work_orders",
     "work_order_lines",
     "work_order_transactions",
+    # ADR-019 / Phase 4 Taiwan localization / migration 0020.
+    "tw_einvoice_gateway_configs",
+    "tw_einvoice_tracks",
+    "tw_einvoice_documents",
+    "tw_einvoice_lines",
+    "tw_einvoice_allowances",
+    "tw_einvoice_allowance_lines",
+    "tw_einvoice_transmissions",
+    "tw_tax_vouchers",
+    "tw_tax_declarations",
+    "tw_report_account_mappings",
     "alembic_version",
 }
 
@@ -683,17 +695,17 @@ async def test_migration_0010_and_0011_seed_permissions_and_grant_all_to_admin(
         # 1 (0009) + 44 (0010) + 2 (0011) + 2 (customfield in 0012)
         # + 3 (workflow in 0013) + 3 (integration in 0014)
         # + 10 (purchase/supplier in 0015) + 8 (payables in 0016)
-        # + 6 (costing in 0017) + 11 (mrp in 0018) = 90
+        # + 6 (costing in 0017) + 11 (mrp in 0018) + 11 (taiwan localization in 0020) = 101
         assert (
-            perm_count == 90
-        ), f"expected exactly 90 permissions in total catalog, got {perm_count}"
+            perm_count == 101
+        ), f"expected exactly 101 permissions in total catalog, got {perm_count}"
 
         admin_grants = await conn.scalar(
             text("SELECT COUNT(*) FROM role_permissions WHERE role_code = 'admin'")
         )
         assert (
-            admin_grants == 90
-        ), f"expected admin role to have all 90 permissions, got {admin_grants}"
+            admin_grants == 101
+        ), f"expected admin role to have all 101 permissions, got {admin_grants}"
 
 
 @pytest.mark.asyncio
@@ -791,7 +803,7 @@ async def test_migration_0011_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
         assert "company_plugins" in table_names
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 90
+        assert perm_count == 101
 
 
 @pytest.mark.asyncio
@@ -909,7 +921,7 @@ async def test_migration_0012_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
         assert "custom_field_definitions" in table_names
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 90
+        assert perm_count == 101
 
 
 @pytest.mark.asyncio
@@ -1185,7 +1197,7 @@ async def test_migration_0013_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
         assert workflow_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 90
+        assert perm_count == 101
 
 
 @pytest.mark.asyncio
@@ -1444,7 +1456,7 @@ async def test_migration_0014_idempotent_downgrade_and_upgrade(
         assert integration_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 90
+        assert perm_count == 101
 
 
 @pytest.mark.asyncio
@@ -1641,7 +1653,7 @@ async def test_migration_0015_downgrade_upgrade_cycle_is_safe(
         assert new_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 90
+        assert perm_count == 101
 
 
 @pytest.mark.asyncio
@@ -1851,7 +1863,7 @@ async def test_migration_0016_downgrade_upgrade_cycle_is_safe(
         assert payables_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 90
+        assert perm_count == 101
 
 
 @pytest.mark.asyncio
@@ -2059,7 +2071,7 @@ async def test_migration_0017_downgrade_upgrade_cycle_is_safe(
         assert costing_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 90
+        assert perm_count == 101
 
 
 @pytest.mark.asyncio
@@ -2260,7 +2272,7 @@ async def test_migration_0018_downgrade_upgrade_cycle_is_safe(
         assert mrp_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 90
+        assert perm_count == 101
 
 
 @pytest.mark.asyncio
@@ -2399,7 +2411,7 @@ async def test_migration_0019_schema_and_rls_matches_adr_018(
             )
         ).all()
         rls_map = {name: (rls, force) for name, rls, force in rls_rows}
-        assert set(rls_map.keys()) == expected_rls_tables | expected_non_rls_tables
+        assert set(rls_map.keys()) >= expected_rls_tables | expected_non_rls_tables
         for t in expected_rls_tables:
             assert rls_map[t] == (True, True), f"Expected RLS enabled+forced on {t}"
         for t in expected_non_rls_tables:
@@ -2481,4 +2493,185 @@ async def test_migration_0019_downgrade_upgrade_cycle_is_safe(
                 "  AND c.relrowsecurity AND c.relforcerowsecurity"
             )
         )
-        assert forced_count == 44
+        assert forced_count == 54
+
+
+@pytest.mark.asyncio
+async def test_migration_0020_schema_and_rls_matches_adr_019(db_engine: AsyncEngine) -> None:
+    """Assert migration 0020 creates all 10 Phase 4 localization tables with forced RLS
+    (bringing single-tenant RLS tables to 54 and permissions to 101).
+    """
+    from sqlalchemy import inspect
+
+    phase4_tables = {
+        "tw_einvoice_gateway_configs",
+        "tw_einvoice_tracks",
+        "tw_einvoice_documents",
+        "tw_einvoice_lines",
+        "tw_einvoice_allowances",
+        "tw_einvoice_allowance_lines",
+        "tw_einvoice_transmissions",
+        "tw_tax_vouchers",
+        "tw_tax_declarations",
+        "tw_report_account_mappings",
+    }
+    expected_new_perms = {
+        "tw_einvoice.config.manage",
+        "tw_einvoice.track.read",
+        "tw_einvoice.track.manage",
+        "tw_einvoice.document.read",
+        "tw_einvoice.document.manage",
+        "tw_tax.voucher.read",
+        "tw_tax.voucher.manage",
+        "tw_tax.declaration.read",
+        "tw_tax.declaration.manage",
+        "tw_reports.report.read",
+        "tw_reports.mapping.manage",
+    }
+
+    def _inspect(sync_conn: Connection) -> Any:
+        inspector = inspect(sync_conn)
+        return {
+            tbl: {
+                "cols": {c["name"]: c for c in inspector.get_columns(tbl)},
+                "uqs": {uq["name"] for uq in inspector.get_unique_constraints(tbl)},
+                "indexes": {ix["name"] for ix in inspector.get_indexes(tbl)},
+                "checks": {ck["name"] for ck in inspector.get_check_constraints(tbl)},
+            }
+            for tbl in phase4_tables
+        }
+
+    async with db_engine.connect() as conn:
+        schema = await conn.run_sync(_inspect)
+        seeded_perms = set(
+            (
+                await conn.execute(
+                    text("SELECT code FROM permissions WHERE code = ANY(:codes)"),
+                    {"codes": list(expected_new_perms)},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert seeded_perms == expected_new_perms
+
+        rls_rows = (
+            await conn.execute(
+                text(
+                    "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity "
+                    "FROM pg_class c "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'public' AND c.relkind = 'r'"
+                )
+            )
+        ).all()
+        rls_map = {name: (rls, force) for name, rls, force in rls_rows}
+        for tbl in phase4_tables:
+            assert rls_map[tbl] == (True, True), f"Expected RLS enabled+forced on {tbl}"
+        assert sum(1 for v in rls_map.values() if v == (True, True)) == 54
+
+    docs = schema["tw_einvoice_documents"]
+    assert "uq_tw_einvoice_docs_ar_invoice_live" in docs["indexes"]
+    assert "uq_tw_einvoice_docs_company_gui" in docs["uqs"]
+    assert "void_reason" in schema["tw_einvoice_allowances"]["cols"]
+    assert "reclass_seq" in schema["tw_tax_vouchers"]["cols"]
+    assert "uq_tw_tax_vouchers_source_live" in schema["tw_tax_vouchers"]["indexes"]
+    gw = schema["tw_einvoice_gateway_configs"]
+    assert isinstance(gw["cols"]["encrypted_api_secret"]["type"], type(sa_text_type())) or str(
+        gw["cols"]["encrypted_api_secret"]["type"]
+    ).upper().startswith("TEXT")
+
+
+def sa_text_type() -> Any:
+    from sqlalchemy import Text
+
+    return Text()
+
+
+@pytest.mark.asyncio
+async def test_migration_0020_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEngine) -> None:
+    """Verify downgrade to _BEFORE_MIGRATION_0020 cleanly removes all 10 tables, enums,
+    and 11 perms, and upgrade head restores everything including forced RLS.
+    """
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import inspect
+
+    from app.core import db as core_db
+
+    cfg = Config(str(PROJECT_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(PROJECT_ROOT / "alembic"))
+
+    phase4_tables = {
+        "tw_einvoice_gateway_configs",
+        "tw_einvoice_tracks",
+        "tw_einvoice_documents",
+        "tw_einvoice_lines",
+        "tw_einvoice_allowances",
+        "tw_einvoice_allowance_lines",
+        "tw_einvoice_transmissions",
+        "tw_tax_vouchers",
+        "tw_tax_declarations",
+        "tw_report_account_mappings",
+    }
+
+    await core_db.dispose_engine()
+    engine = core_db.get_engine()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO companies (id, code, name, functional_currency_code, is_active) "
+                "VALUES ('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'DW20', 'Downgrade20', "
+                "'TWD', true)"
+            )
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO company_plugins (id, company_id, plugin_name, is_enabled, config) "
+                "VALUES ('11111111-bbbb-cccc-dddd-eeeeeeeeeeee', "
+                "'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'tw_tax', true, '{}'::jsonb)"
+            )
+        )
+
+    await core_db.dispose_engine()
+    try:
+        await asyncio.to_thread(command.downgrade, cfg, _BEFORE_MIGRATION_0020)
+
+        engine = core_db.get_engine()
+        async with engine.connect() as conn:
+            table_names = await conn.run_sync(
+                lambda sync_conn: set(inspect(sync_conn).get_table_names())
+            )
+            assert not (phase4_tables & table_names)
+            perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
+            assert perm_count == 90
+            orphan_plugins = await conn.scalar(
+                text(
+                    "SELECT COUNT(*) FROM company_plugins "
+                    "WHERE plugin_name IN ('tw_einvoice', 'tw_tax', 'tw_reports')"
+                )
+            )
+            assert orphan_plugins == 0
+
+        await core_db.dispose_engine()
+        await asyncio.to_thread(command.upgrade, cfg, "head")
+    finally:
+        await core_db.dispose_engine()
+
+    engine = core_db.get_engine()
+    async with engine.connect() as conn:
+        table_names = await conn.run_sync(
+            lambda sync_conn: set(inspect(sync_conn).get_table_names())
+        )
+        assert phase4_tables.issubset(table_names)
+        perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
+        assert perm_count == 101
+        forced_count = await conn.scalar(
+            text(
+                "SELECT COUNT(*) FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'public' AND c.relkind = 'r' "
+                "  AND c.relrowsecurity AND c.relforcerowsecurity"
+            )
+        )
+        assert forced_count == 54

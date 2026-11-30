@@ -37,6 +37,9 @@ from app.modules.masterdata import models as masterdata_models  # noqa: E402, F4
 from app.platform.customfields import models as customfields_models  # noqa: E402, F401
 from app.platform.plugins import models as plugins_models  # noqa: E402, F401
 from app.platform.workflow import models as workflow_models  # noqa: E402, F401
+from app.plugins.tw_einvoice import models as tw_einvoice_models  # noqa: E402, F401
+from app.plugins.tw_reports import models as tw_reports_models  # noqa: E402, F401
+from app.plugins.tw_tax import models as tw_tax_models  # noqa: E402, F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

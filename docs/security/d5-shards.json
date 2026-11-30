@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "expected_total_files": 326,
+  "expected_total_files": 358,
   "common_knowledge_base": [
     "SECURITY.md",
     "docs/security/threat-model.md",
@@ -10,7 +10,7 @@
     "micro-v2": {
       "schema_version": "2.0",
       "activation": "active",
-      "expected_total_files": 326,
+      "expected_total_files": 358,
       "model": "gpt-5.6-sol",
       "effort": "high",
       "session_capacity": 3,
@@ -41,7 +41,7 @@
       ],
       "units": {
         "u01_identity": {
-          "expected_file_count": 63,
+          "expected_file_count": 64,
           "paths": [
             "app/platform",
             "app/core/authorization.py",
@@ -78,13 +78,14 @@
           ]
         },
         "u03_events_hooks": {
-          "expected_file_count": 15,
+          "expected_file_count": 16,
           "paths": [
             "app/core/customfields.py",
             "app/core/events.py",
             "app/core/hooks.py",
             "app/core/integration.py",
             "app/core/locking.py",
+            "app/core/plugin_routing.py",
             "app/core/plugins.py",
             "app/core/workflow.py",
             "docs/adr/ADR-004-event-bus.md",
@@ -98,12 +99,13 @@
           ]
         },
         "u04_sales_plugins": {
-          "expected_file_count": 30,
+          "expected_file_count": 58,
           "paths": [
             "app/modules/__init__.py",
             "app/modules/sales",
             "app/modules/purchase",
             "app/plugins",
+            "tests/plugins",
             "tests/sales",
             "tests/purchase",
             "docs/adr/ADR-006-sales-and-hook-registry.md"
@@ -178,7 +180,7 @@
           ]
         },
         "u10_migrations": {
-          "expected_file_count": 24,
+          "expected_file_count": 25,
           "paths": [
             "alembic",
             "alembic.ini",
@@ -214,7 +216,7 @@
           ]
         },
         "u13_governance": {
-          "expected_file_count": 33,
+          "expected_file_count": 34,
           "paths": [
             ".github/workflows",
             ".gitignore",
@@ -234,6 +236,7 @@
             "docs/adr/ADR-016-costing.md",
             "docs/adr/ADR-017-mrp.md",
             "docs/adr/ADR-018-staging-security-hardening.md",
+            "docs/adr/ADR-019-phase4-taiwan-localization.md",
             "docs/adr/PHASE2-platform-architecture-overview.md",
             "docs/adr/PHASE3-suites-architecture-overview.md",
             "docs/adr/README.md",
@@ -260,7 +263,7 @@
   "shards": [
     {
       "id": "a_identity_runtime",
-      "expected_file_count": 87,
+      "expected_file_count": 89,
       "max_cost_usd": 11.75,
       "paths": [
         "app/__init__.py",
@@ -278,7 +281,7 @@
     },
     {
       "id": "b_sales_inventory_plugins",
-      "expected_file_count": 79,
+      "expected_file_count": 107,
       "max_cost_usd": 11.75,
       "paths": [
         "app/modules/__init__.py",
@@ -288,6 +291,7 @@
         "app/modules/costing",
         "app/modules/mrp",
         "app/plugins",
+        "tests/plugins",
         "tests/sales",
         "tests/purchase",
         "tests/inventory",
@@ -323,7 +327,7 @@
     },
     {
       "id": "d_masterdata_ops_migrations",
-      "expected_file_count": 69,
+      "expected_file_count": 70,
       "max_cost_usd": 11.75,
       "paths": [
         "app/modules/masterdata",
@@ -361,7 +365,7 @@
     },
     {
       "id": "e_docs_governance",
-      "expected_file_count": 35,
+      "expected_file_count": 36,
       "max_cost_usd": 11.75,
       "paths": [
         ".github/workflows",
@@ -384,6 +388,7 @@
         "docs/adr/ADR-016-costing.md",
         "docs/adr/ADR-017-mrp.md",
         "docs/adr/ADR-018-staging-security-hardening.md",
+        "docs/adr/ADR-019-phase4-taiwan-localization.md",
         "docs/adr/PHASE2-platform-architecture-overview.md",
         "docs/adr/PHASE3-suites-architecture-overview.md",
         "docs/adr/README.md",

@@ -42,12 +42,15 @@ from app.modules.masterdata.models import (
 )
 from app.modules.masterdata.schemas import (
     AccountCreate,
+    AccountSnapshot,
     AccountUpdate,
     CompanyCreate,
+    CompanySnapshot,
     CurrencyCreate,
     CustomerCreate,
     CustomerUpdate,
     ExchangeRateCreate,
+    PartnerSnapshot,
     ProductCreate,
     ProductUpdate,
     SupplierCreate,
@@ -537,3 +540,97 @@ async def list_exchange_rates(session: AsyncSession) -> Sequence[ExchangeRate]:
     require_permission("masterdata.exchange_rate.read")
     result = await session.execute(select(ExchangeRate).order_by(ExchangeRate.rate_date.desc()))
     return result.scalars().all()
+
+
+# ---------------------------------------------------------------------------
+# Localization / plugin read-only snapshot ports (ADR-019)
+# ---------------------------------------------------------------------------
+
+
+async def get_company_snapshot_unchecked(
+    session: AsyncSession, company_id: uuid.UUID
+) -> CompanySnapshot:
+    """Return read-only snapshot of active company for plugins (fail-closed tenant check)."""
+    active = require_current_company_id()
+    if company_id != active:
+        raise TenancyContextError(
+            f"Cannot read company {company_id}: does not match active company context {active}"
+        )
+    company = await load_company_unchecked(session, company_id)
+    return CompanySnapshot(
+        id=company.id,
+        code=company.code,
+        name=company.name,
+        functional_currency_code=company.functional_currency_code,
+        custom_data=dict(company.custom_data),
+    )
+
+
+async def get_customer_snapshot_unchecked(
+    session: AsyncSession, customer_id: uuid.UUID
+) -> PartnerSnapshot:
+    """Return read-only customer snapshot for active tenant."""
+    require_current_company_id()
+    customer = await load_customer_unchecked(session, customer_id)
+    return PartnerSnapshot(
+        id=customer.id,
+        code=customer.code,
+        name=customer.name,
+        currency_code=customer.currency_code,
+        custom_data=dict(customer.custom_data),
+    )
+
+
+async def get_supplier_snapshot_unchecked(
+    session: AsyncSession, supplier_id: uuid.UUID
+) -> PartnerSnapshot:
+    """Return read-only supplier snapshot for active tenant."""
+    require_current_company_id()
+    supplier = await load_supplier_unchecked(session, supplier_id)
+    return PartnerSnapshot(
+        id=supplier.id,
+        code=supplier.code,
+        name=supplier.name,
+        currency_code=supplier.currency_code,
+        custom_data=dict(supplier.custom_data),
+    )
+
+
+async def list_account_snapshots_unchecked(session: AsyncSession) -> list[AccountSnapshot]:
+    """Return read-only chart of accounts snapshots for active tenant."""
+    require_current_company_id()
+    result = await session.execute(select(Account).order_by(Account.code))
+    accounts = result.scalars().all()
+    return [
+        AccountSnapshot(
+            id=acc.id,
+            code=acc.code,
+            name=acc.name,
+            type=acc.type,
+            is_control=acc.is_control,
+            is_active=acc.is_active,
+            custom_data=dict(acc.custom_data),
+        )
+        for acc in accounts
+    ]
+
+
+async def resolve_account_id_by_code_unchecked(
+    session: AsyncSession, code: str, *, reject_control: bool = False
+) -> uuid.UUID:
+    """Resolve an active account id by `code` in the active company or fail 422."""
+    require_current_company_id()
+    res = await session.execute(
+        select(Account.id, Account.is_active, Account.is_control).where(Account.code == code)
+    )
+    row = res.first()
+    if row is None or not row.is_active:
+        raise DomainValidationError(
+            f"Required account code {code!r} is missing or inactive "
+            "in active company chart of accounts"
+        )
+    if reject_control and row.is_control:
+        raise DomainValidationError(
+            f"Account code {code!r} is a protected control account and cannot be used here"
+        )
+    return uuid.UUID(str(row.id))

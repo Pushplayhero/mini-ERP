@@ -21,6 +21,7 @@ classification. See `docs/adr/ADR-009-platform-permissions.md`.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -52,7 +53,7 @@ from app.core.exceptions import (
     TenancyContextError,
 )
 from app.core.integration import BatchEntityType, register_export_provider
-from app.core.plugins import set_plugin_runtime_gate
+from app.core.plugins import set_plugin_http_gate, set_plugin_runtime_gate
 from app.core.settings import get_settings
 from app.core.tenancy import reset_current_company_id, set_current_company_id
 from app.core.workflow import set_workflow_approval_gate, set_workflow_target_resolver
@@ -94,6 +95,10 @@ from app.platform.plugins.router import router as plugins_router
 from app.platform.workflow import service as workflow_service
 from app.platform.workflow.router import router as workflow_router
 from app.plugins import credit_limit
+from app.plugins.tw_einvoice import events as tw_einvoice_events
+from app.plugins.tw_einvoice import plugin as tw_einvoice_plugin
+from app.plugins.tw_reports import plugin as tw_reports_plugin
+from app.plugins.tw_tax import plugin as tw_tax_plugin
 
 settings = get_settings()
 
@@ -121,6 +126,7 @@ def _is_framework_doc_endpoint(endpoint: object) -> bool:
 
 def _classify_routes_or_crash(app: FastAPI) -> None:
     seen_tier1_paths: set[str] = set()
+    seen_api_route_keys: dict[tuple[str, str], str] = {}
 
     for route in app.routes:
         path = getattr(route, "path", None)
@@ -150,6 +156,16 @@ def _classify_routes_or_crash(app: FastAPI) -> None:
 
         if not isinstance(route, APIRoute):
             raise RuntimeError(f"Unclassified non-APIRoute at startup: {route!r}")
+
+        norm_path = re.sub(r"\{[^/}]+\}", "{}", route.path)
+        for method in route.methods or ():
+            route_key = (method, norm_path)
+            if route_key in seen_api_route_keys:
+                raise RuntimeError(
+                    f"Duplicate/shadowing application route {method} {route.path!r} collides "
+                    f"with {seen_api_route_keys[route_key]!r}"
+                )
+            seen_api_route_keys[route_key] = route.path
 
         deps = [d.dependency for d in route.dependencies]
         markers = [d for d in deps if isinstance(d, Public | Authenticated | RequiresPermission)]
@@ -549,16 +565,41 @@ events.subscribe(
 
 
 # ---------------------------------------------------------------------------
-# Plugin runtime gate & loader bootstrap (ADR-010 / Week 10 Slice C)
+# Plugin runtime gate & loader bootstrap (ADR-010 / Week 10 Slice C + ADR-019)
 #
-# Built-in plugins (`credit_limit`) declare `PLUGIN_MANIFEST` and are bootstrapped
-# via loader alongside any installed entry points. The runtime gate port is
-# wired here once at composition root before bootstrapping.
+# Built-in plugins declare `PLUGIN_MANIFEST` and are bootstrapped via loader
+# alongside any installed entry points. Plugin-owned domain events are registered
+# first so cross-plugin event subscribers pass loader validation cleanly.
 # ---------------------------------------------------------------------------
-BUILTIN_PLUGIN_MANIFESTS = (credit_limit.PLUGIN_MANIFEST,)
+events.register_event(
+    tw_einvoice_events.TW_EINVOICE_ISSUED_EVENT_TYPE,
+    tw_einvoice_events.TwEInvoiceIssuedPayload,
+)
+events.register_event(
+    tw_einvoice_events.TW_EINVOICE_VOIDED_EVENT_TYPE,
+    tw_einvoice_events.TwEInvoiceVoidedPayload,
+)
+events.register_event(
+    tw_einvoice_events.TW_EINVOICE_ALLOWANCE_ISSUED_EVENT_TYPE,
+    tw_einvoice_events.TwEInvoiceAllowanceIssuedPayload,
+)
+events.register_event(
+    tw_einvoice_events.TW_EINVOICE_ALLOWANCE_VOIDED_EVENT_TYPE,
+    tw_einvoice_events.TwEInvoiceAllowanceVoidedPayload,
+)
+
+BUILTIN_PLUGIN_MANIFESTS = (
+    credit_limit.PLUGIN_MANIFEST,
+    tw_einvoice_plugin.PLUGIN_MANIFEST,
+    tw_tax_plugin.PLUGIN_MANIFEST,
+    tw_reports_plugin.PLUGIN_MANIFEST,
+)
 
 set_plugin_runtime_gate(plugins_service.execute_with_plugin_gate_unchecked)
-plugins_loader.bootstrap_plugins(BUILTIN_PLUGIN_MANIFESTS)
+set_plugin_http_gate(plugins_service.require_plugin_enabled_and_config_unchecked)
+for _plugin_manifest in plugins_loader.bootstrap_plugins(BUILTIN_PLUGIN_MANIFESTS):
+    for _plugin_router in _plugin_manifest.routers:
+        app.include_router(_plugin_router, prefix="/api/v1")
 set_custom_data_validator(customfields_service.validate_and_normalize_custom_data_unchecked)
 set_workflow_approval_gate(workflow_service.verify_workflow_approval_unchecked)
 set_workflow_target_resolver(workflow_service.resolve_workflow_target_unchecked)

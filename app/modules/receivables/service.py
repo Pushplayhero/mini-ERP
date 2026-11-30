@@ -51,10 +51,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.types import Date as SA_Date
 from sqlalchemy.types import Integer, String
 
-from app.core import events
+from app.core import events, hooks
 from app.core.authorization import require_permission
 from app.core.customfields import CustomFieldEntityType, validate_and_normalize_custom_data
 from app.core.exceptions import ConflictError, DomainValidationError, NotFoundError
+from app.core.hooks import HookContext
 from app.core.tenancy import require_current_company_id
 from app.core.workflow import (
     WorkflowEntityType,
@@ -81,9 +82,14 @@ from app.modules.receivables.schemas import (
     ARAgingRow,
     CustomerExposure,
     InvoiceCreate,
+    InvoiceSnapshot,
+    InvoiceSourceLineSnapshot,
     PaymentAllocationIn,
     PaymentCreate,
 )
+
+RECEIVABLES_INVOICE_VALIDATE_VOID = "receivables.invoice.validate_void"
+hooks.define_hook_point(RECEIVABLES_INVOICE_VALIDATE_VOID, "1.0.0")
 
 # ADR-008 R12: Phase 1 is TWD-only in practice, same hard constraint
 # `ledger.service.FUNCTIONAL_CURRENCY` enforces — duplicated here (not
@@ -123,6 +129,27 @@ _CUSTOMERS = sa_table(
     sa_column("name"),
     sa_column("currency_code"),
     sa_column("payment_terms_days"),
+)
+
+_SALES_ORDER_LINES = sa_table(
+    "sales_order_lines",
+    sa_column("id"),
+    sa_column("company_id"),
+    sa_column("order_id"),
+    sa_column("line_no"),
+    sa_column("product_id"),
+    sa_column("uom_id"),
+    sa_column("qty", AMOUNT),
+    sa_column("unit_price", AMOUNT),
+    sa_column("amount", AMOUNT),
+    sa_column("snapshot_sku"),
+    sa_column("snapshot_product_name"),
+)
+
+_UOM = sa_table(
+    "uom",
+    sa_column("id"),
+    sa_column("code"),
 )
 
 
@@ -374,6 +401,21 @@ async def void_invoice(session: AsyncSession, invoice_id: uuid.UUID) -> Invoice:
             "un-allocation is deferred to Phase 2)"
         )
 
+    company_id = require_current_company_id()
+    await hooks.run(
+        RECEIVABLES_INVOICE_VALIDATE_VOID,
+        session,
+        HookContext(
+            company_id=company_id,
+            order_id=invoice.order_id,
+            order_no=None,
+            customer_id=invoice.customer_id,
+            total=invoice.total,
+            invoice_id=invoice.id,
+            invoice_no=invoice.invoice_no,
+        ),
+    )
+
     await verify_workflow_approval(
         session,
         entity_type=WorkflowEntityType.INVOICE,
@@ -382,7 +424,6 @@ async def void_invoice(session: AsyncSession, invoice_id: uuid.UUID) -> Invoice:
         amount=invoice.total,
     )
 
-    company_id = require_current_company_id()
     invoice.status = InvoiceStatus.VOIDED
     invoice.voided_at = datetime.now(timezone.utc)  # noqa: UP017 — see sales.service's comment
 
@@ -912,4 +953,73 @@ async def get_customer_exposure_unchecked(
     return CustomerExposure(
         uninvoiced_orders_total=exposure_row.uninvoiced_orders_total,
         open_invoices_total=exposure_row.open_invoices_total,
+    )
+
+
+async def get_invoice_for_localization_unchecked(
+    session: AsyncSession, invoice_id: uuid.UUID, *, for_share: bool = False
+) -> InvoiceSnapshot:
+    """Return read-only receivables invoice + order-line snapshot for localization plugins."""
+    company_id = require_current_company_id()
+    if for_share:
+        locked = (
+            await session.execute(
+                select(Invoice)
+                .where(Invoice.id == invoice_id)
+                .with_for_update(read=True)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if locked is None:
+            raise NotFoundError("Invoice", invoice_id)
+        invoice = locked
+    else:
+        invoice = await load_invoice_unchecked(session, invoice_id)
+    lines_stmt = (
+        select(
+            _SALES_ORDER_LINES.c.line_no,
+            _SALES_ORDER_LINES.c.product_id,
+            _SALES_ORDER_LINES.c.snapshot_sku,
+            _SALES_ORDER_LINES.c.snapshot_product_name,
+            _UOM.c.code.label("uom_code"),
+            _SALES_ORDER_LINES.c.qty,
+            _SALES_ORDER_LINES.c.unit_price,
+            _SALES_ORDER_LINES.c.amount,
+        )
+        .select_from(_SALES_ORDER_LINES)
+        .join(_UOM, _SALES_ORDER_LINES.c.uom_id == _UOM.c.id)
+        .where(
+            _SALES_ORDER_LINES.c.order_id == invoice.order_id,
+            _SALES_ORDER_LINES.c.company_id == company_id,
+        )
+        .order_by(_SALES_ORDER_LINES.c.line_no)
+    )
+    line_rows = (await session.execute(lines_stmt)).all()
+    lines = [
+        InvoiceSourceLineSnapshot(
+            line_no=row.line_no,
+            product_id=row.product_id,
+            sku=row.snapshot_sku or "",
+            description=row.snapshot_product_name or "",
+            uom_code=row.uom_code,
+            qty=row.qty,
+            unit_price=row.unit_price,
+            amount=row.amount,
+        )
+        for row in line_rows
+    ]
+    return InvoiceSnapshot(
+        id=invoice.id,
+        invoice_no=invoice.invoice_no,
+        order_id=invoice.order_id,
+        customer_id=invoice.customer_id,
+        status=invoice.status,
+        currency_code=invoice.currency_code,
+        invoice_date=invoice.invoice_date,
+        due_date=invoice.due_date,
+        total=invoice.total,
+        snapshot_customer_code=invoice.snapshot_customer_code,
+        snapshot_customer_name=invoice.snapshot_customer_name,
+        custom_data=dict(invoice.custom_data),
+        lines=lines,
     )

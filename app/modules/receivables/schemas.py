@@ -190,3 +190,38 @@ class CustomerExposure(BaseModel):
 
     uninvoiced_orders_total: Decimal
     open_invoices_total: Decimal
+
+
+class InvoiceSourceLineSnapshot(BaseModel):
+    """Read-only order line snapshot for localization plugins (ADR-019)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    line_no: int
+    product_id: uuid.UUID
+    sku: str
+    description: str
+    uom_code: str
+    qty: Decimal
+    unit_price: Decimal
+    amount: Decimal
+
+
+class InvoiceSnapshot(BaseModel):
+    """Read-only receivables invoice snapshot for localization plugins (ADR-019)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: uuid.UUID
+    invoice_no: str
+    order_id: uuid.UUID
+    customer_id: uuid.UUID
+    status: InvoiceStatus
+    currency_code: str
+    invoice_date: date
+    due_date: date
+    total: Decimal
+    snapshot_customer_code: str
+    snapshot_customer_name: str
+    custom_data: dict[str, Any]
+    lines: list[InvoiceSourceLineSnapshot]

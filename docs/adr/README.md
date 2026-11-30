@@ -20,6 +20,7 @@
 | [ADR-016](ADR-016-costing.md) | `costing` — moving weighted average valuation, landed cost, PPV clearing, and revaluation | Accepted |
 | [ADR-017](ADR-017-mrp.md) | `mrp` — multi-level BOM, work orders, `1310` WIP subledger, and topological MRP planning | Accepted |
 | [ADR-018](ADR-018-staging-security-hardening.md) | Pre-Phase 4 staging security hardening — VULN-06 `MultiFernet` encryption, PostgreSQL RLS (`44` tables), session hardening & CORS / secret scan | Accepted |
+| [ADR-019](ADR-019-phase4-taiwan-localization.md) | Phase 4 Taiwan localization — `tw_einvoice` (MIG 4.0), `tw_tax` (401 / 81B TXT / `1260`–`2204`), `tw_reports` (EAS / T-IFRS), `54` RLS tables & `161` routes | Accepted |
 
 See also:
 - [Phase 2 Architecture Overview](PHASE2-platform-architecture-overview.md)

@@ -26,8 +26,9 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import case, func, select
+from sqlalchemy import cast as sa_cast
 from sqlalchemy import column as sa_column
-from sqlalchemy import func, select
 from sqlalchemy import table as sa_table
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
@@ -50,6 +51,7 @@ from app.core.workflow import (
     verify_workflow_approval,
 )
 from app.modules.ledger.models import (
+    AMOUNT,
     AccountingPeriod,
     JournalEntry,
     JournalLine,
@@ -57,7 +59,9 @@ from app.modules.ledger.models import (
     PeriodStatus,
 )
 from app.modules.ledger.schemas import (
+    AccountBalanceRow,
     AccountingPeriodCreate,
+    GeneralLedgerLineRow,
     JournalEntryCreate,
     JournalLineCreate,
     TrialBalanceLine,
@@ -699,4 +703,214 @@ async def get_trial_balance(
             total_credit=row.total_credit,
         )
         for row in result.all()
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Date-range & audit register queries for localization reporting plugins (ADR-019)
+# ---------------------------------------------------------------------------
+
+
+async def get_journal_entry_id_by_source_unchecked(
+    session: AsyncSession,
+    *,
+    source_type: str,
+    source_id: uuid.UUID,
+) -> uuid.UUID | None:
+    """Resolve a posted journal entry ID by idempotency `(company_id, source_type, source_id)`."""
+    company_id = require_current_company_id()
+    result = await session.execute(
+        select(JournalEntry.id).where(
+            JournalEntry.company_id == company_id,
+            JournalEntry.source_type == source_type,
+            JournalEntry.source_id == source_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_account_balances_in_range_unchecked(
+    session: AsyncSession,
+    *,
+    start_date: date | None,
+    end_date: date,
+) -> list[AccountBalanceRow]:
+    """Compute opening (before `start_date`) and in-range totals in a single snapshot SELECT."""
+    company_id = require_current_company_id()
+    if start_date is not None and end_date < start_date:
+        raise DomainValidationError(
+            f"end_date ({end_date}) cannot precede start_date ({start_date})"
+        )
+
+    zero = sa_cast(0, AMOUNT)
+    eligible_lines = (
+        select(
+            JournalLine.account_id.label("account_id"),
+            JournalLine.debit.label("debit"),
+            JournalLine.credit.label("credit"),
+            JournalEntry.entry_date.label("entry_date"),
+        )
+        .select_from(JournalLine)
+        .join(JournalEntry, JournalLine.entry_id == JournalEntry.id)
+        .where(
+            JournalLine.company_id == company_id,
+            JournalEntry.company_id == company_id,
+            JournalEntry.entry_date <= end_date,
+        )
+        .subquery("eligible_gl_lines")
+    )
+
+    opening_debit_expr: Any
+    opening_credit_expr: Any
+    period_debit_expr: Any
+    period_credit_expr: Any
+    if start_date is not None:
+        opening_debit_expr = func.coalesce(
+            func.sum(
+                case((eligible_lines.c.entry_date < start_date, eligible_lines.c.debit), else_=zero)
+            ),
+            zero,
+        )
+        opening_credit_expr = func.coalesce(
+            func.sum(
+                case(
+                    (eligible_lines.c.entry_date < start_date, eligible_lines.c.credit),
+                    else_=zero,
+                )
+            ),
+            zero,
+        )
+        period_debit_expr = func.coalesce(
+            func.sum(
+                case(
+                    (eligible_lines.c.entry_date >= start_date, eligible_lines.c.debit), else_=zero
+                )
+            ),
+            zero,
+        )
+        period_credit_expr = func.coalesce(
+            func.sum(
+                case(
+                    (eligible_lines.c.entry_date >= start_date, eligible_lines.c.credit),
+                    else_=zero,
+                )
+            ),
+            zero,
+        )
+    else:
+        opening_debit_expr = zero
+        opening_credit_expr = zero
+        period_debit_expr = func.coalesce(func.sum(eligible_lines.c.debit), zero)
+        period_credit_expr = func.coalesce(func.sum(eligible_lines.c.credit), zero)
+
+    stmt = (
+        select(
+            _ACCOUNTS.c.id.label("account_id"),
+            _ACCOUNTS.c.code.label("account_code"),
+            _ACCOUNTS.c.name.label("account_name"),
+            _ACCOUNTS.c.type.label("account_type"),
+            opening_debit_expr.label("opening_debit"),
+            opening_credit_expr.label("opening_credit"),
+            period_debit_expr.label("period_debit"),
+            period_credit_expr.label("period_credit"),
+        )
+        .select_from(_ACCOUNTS)
+        .outerjoin(eligible_lines, _ACCOUNTS.c.id == eligible_lines.c.account_id)
+        .where(_ACCOUNTS.c.company_id == company_id)
+        .group_by(_ACCOUNTS.c.id, _ACCOUNTS.c.code, _ACCOUNTS.c.name, _ACCOUNTS.c.type)
+        .order_by(_ACCOUNTS.c.code)
+    )
+
+    rows = (await session.execute(stmt)).all()
+    return [
+        AccountBalanceRow(
+            account_id=row.account_id,
+            account_code=row.account_code,
+            account_name=row.account_name,
+            account_type=str(
+                row.account_type.value if hasattr(row.account_type, "value") else row.account_type
+            ).lower(),
+            opening_debit=row.opening_debit,
+            opening_credit=row.opening_credit,
+            period_debit=row.period_debit,
+            period_credit=row.period_credit,
+            closing_debit=row.opening_debit + row.period_debit,
+            closing_credit=row.opening_credit + row.period_credit,
+        )
+        for row in rows
+    ]
+
+
+async def list_general_ledger_lines_unchecked(
+    session: AsyncSession,
+    *,
+    start_date: date,
+    end_date: date,
+    account_code: str | None = None,
+) -> list[GeneralLedgerLineRow]:
+    """List posted journal lines within `[start_date, end_date]` ordered for ledger audit export."""
+    company_id = require_current_company_id()
+    if end_date < start_date:
+        raise DomainValidationError(
+            f"end_date ({end_date}) cannot precede start_date ({start_date})"
+        )
+
+    stmt = (
+        select(
+            JournalEntry.id.label("entry_id"),
+            JournalEntry.entry_no,
+            JournalEntry.entry_date,
+            JournalEntry.source_type,
+            JournalEntry.source_id,
+            JournalEntry.reversal_of_id,
+            JournalLine.line_no,
+            _ACCOUNTS.c.id.label("account_id"),
+            _ACCOUNTS.c.code.label("account_code"),
+            _ACCOUNTS.c.name.label("account_name"),
+            _ACCOUNTS.c.type.label("account_type"),
+            JournalLine.debit,
+            JournalLine.credit,
+            JournalEntry.custom_data,
+        )
+        .select_from(JournalLine)
+        .join(JournalEntry, JournalLine.entry_id == JournalEntry.id)
+        .join(_ACCOUNTS, JournalLine.account_id == _ACCOUNTS.c.id)
+        .where(
+            JournalEntry.company_id == company_id,
+            JournalLine.company_id == company_id,
+            _ACCOUNTS.c.company_id == company_id,
+            JournalEntry.entry_date >= start_date,
+            JournalEntry.entry_date <= end_date,
+        )
+        .order_by(
+            _ACCOUNTS.c.code,
+            JournalEntry.entry_date,
+            JournalEntry.entry_no,
+            JournalLine.line_no,
+        )
+    )
+    if account_code is not None:
+        stmt = stmt.where(_ACCOUNTS.c.code == account_code.strip())
+
+    rows = (await session.execute(stmt)).all()
+    return [
+        GeneralLedgerLineRow(
+            entry_id=row.entry_id,
+            entry_no=row.entry_no,
+            entry_date=row.entry_date,
+            source_type=row.source_type,
+            source_id=row.source_id,
+            reversal_of_id=row.reversal_of_id,
+            line_no=row.line_no,
+            account_id=row.account_id,
+            account_code=row.account_code,
+            account_name=row.account_name,
+            account_type=str(
+                row.account_type.value if hasattr(row.account_type, "value") else row.account_type
+            ).lower(),
+            debit=row.debit,
+            credit=row.credit,
+            custom_data=dict(row.custom_data or {}),
+        )
+        for row in rows
     ]

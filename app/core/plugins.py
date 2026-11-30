@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import AppError
+from app.core.exceptions import ActionDeniedError, AppError
 
 if TYPE_CHECKING:
     from app.core.events import EventHandler
@@ -33,12 +33,17 @@ if TYPE_CHECKING:
 
 _SEMVER_PATTERN = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 _PLUGIN_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,99}$")
+_PERMISSION_CODE_PATTERN = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
 
 TConfig = TypeVar("TConfig", bound=BaseModel)
 
 
 class PluginLoadError(AppError):
     """Raised when plugin discovery, SemVer validation, or sorting fails."""
+
+
+class PluginDisabledError(ActionDeniedError):
+    """Raised when a tenant accesses a plugin HTTP route/service while it is disabled (HTTP 403)."""
 
 
 def parse_semver(version: str) -> tuple[int, int, int]:
@@ -109,6 +114,34 @@ class PluginManifest:
     config_schema: type[BaseModel] | None = None
     hooks: tuple[HookBinding, ...] = ()
     events: tuple[EventBinding, ...] = ()
+    permissions: tuple[str, ...] = ()
+    routers: tuple[Any, ...] = ()
+
+    def _validate_permissions_and_routers(self) -> None:
+        seen_permissions: set[str] = set()
+        for perm in self.permissions:
+            if not _PERMISSION_CODE_PATTERN.match(perm):
+                raise PluginLoadError(
+                    f"plugin {self.name!r} declares invalid permission code {perm!r}"
+                )
+            if perm in seen_permissions:
+                raise PluginLoadError(
+                    f"plugin {self.name!r} declares duplicate permission code {perm!r}"
+                )
+            seen_permissions.add(perm)
+
+        seen_router_ids: set[int] = set()
+        for rtr in self.routers:
+            if not hasattr(rtr, "routes"):
+                raise PluginLoadError(
+                    f"plugin {self.name!r} router entry {rtr!r} must expose a '.routes' sequence"
+                )
+            rtr_id = id(rtr)
+            if rtr_id in seen_router_ids:
+                raise PluginLoadError(
+                    f"plugin {self.name!r} declares router object {rtr!r} more than once"
+                )
+            seen_router_ids.add(rtr_id)
 
     def __post_init__(self) -> None:
         if not _PLUGIN_NAME_PATTERN.match(self.name):
@@ -121,7 +154,6 @@ class PluginManifest:
         if not self.title.strip():
             raise PluginLoadError(f"plugin {self.name!r} title cannot be blank")
 
-        # Validate requires
         seen_deps: set[str] = set()
         for dep in self.requires:
             if not _PLUGIN_NAME_PATTERN.match(dep.plugin_name):
@@ -137,7 +169,6 @@ class PluginManifest:
             seen_deps.add(dep.plugin_name)
             parse_semver(dep.min_version)
 
-        # Validate duplicate bindings in this manifest
         seen_hooks: set[tuple[str, Any]] = set()
         hook_handler_ids: set[int] = set()
         for hb in self.hooks:
@@ -163,6 +194,8 @@ class PluginManifest:
                     f"plugin {self.name!r} declares duplicate event binding for {eb.event_type!r}"
                 )
             seen_events.add(key_eb)
+
+        self._validate_permissions_and_routers()
 
         # Inductive Invariant B (ADR-010 Decision 2 & R5):
         # If config_schema is provided, verify extra='forbid' and model_validate({}) succeeds.
@@ -211,17 +244,25 @@ class PluginManifest:
 
 
 # ---------------------------------------------------------------------------
-# Execution-time context and runtime gate port
+# Execution-time context and runtime gate ports
 # ---------------------------------------------------------------------------
 
 PluginRuntimeGate = Callable[
     [AsyncSession, str, Callable[[], Awaitable[None]]],
     Awaitable[None],
 ]
+PluginHttpGate = Callable[
+    [AsyncSession, str],
+    Awaitable[BaseModel | None],
+]
 
 _plugin_runtime_gate: PluginRuntimeGate | None = None
+_plugin_http_gate: PluginHttpGate | None = None
 _current_plugin_config: ContextVar[BaseModel | None] = ContextVar(
     "current_plugin_config", default=None
+)
+_current_plugin_config_owner: ContextVar[str | None] = ContextVar(
+    "current_plugin_config_owner", default=None
 )
 
 
@@ -234,6 +275,46 @@ def set_plugin_runtime_gate(gate: PluginRuntimeGate | None) -> None:
 def get_plugin_runtime_gate() -> PluginRuntimeGate | None:
     """Return the currently wired plugin runtime gate, or None."""
     return _plugin_runtime_gate
+
+
+def set_plugin_http_gate(gate: PluginHttpGate | None) -> None:
+    """Wire or reset the process-wide plugin HTTP/service enablement gate."""
+    global _plugin_http_gate
+    _plugin_http_gate = gate
+
+
+def get_plugin_http_gate() -> PluginHttpGate | None:
+    """Return the currently wired plugin HTTP/service enablement gate, or None."""
+    return _plugin_http_gate
+
+
+async def resolve_plugin_config_or_raise(
+    session: AsyncSession,
+    plugin_name: str,
+    schema: type[TConfig],
+) -> TConfig:
+    """Resolve active tenant's validated plugin config, failing closed if disabled or unwired."""
+    ctx = _current_plugin_config.get()
+    owner = _current_plugin_config_owner.get()
+    if ctx is not None and owner == plugin_name:
+        if not isinstance(ctx, schema):
+            raise PluginLoadError(
+                f"Expected plugin config schema {schema.__name__}, got {type(ctx).__name__}"
+            )
+        return ctx
+    if ctx is not None and owner is None and isinstance(ctx, schema):
+        return ctx
+    gate = _plugin_http_gate
+    if gate is None:
+        raise PluginDisabledError(f"Plugin HTTP gate is not configured for plugin {plugin_name!r}.")
+    validated = await gate(session, plugin_name)
+    if validated is None:
+        return schema.model_validate({})
+    if not isinstance(validated, schema):
+        raise PluginLoadError(
+            f"Expected plugin config schema {schema.__name__}, " f"got {type(validated).__name__}"
+        )
+    return validated
 
 
 def set_current_plugin_config(config: BaseModel | None) -> Token[BaseModel | None]:
@@ -271,18 +352,23 @@ def get_current_plugin_config(schema: type[TConfig]) -> TConfig:
 
 
 class _PluginConfigContextManager:
-    """Context manager for binding `_current_plugin_config` within a block."""
+    """Context manager for binding `_current_plugin_config` (and optional owner) within a block."""
 
-    def __init__(self, config: BaseModel | None) -> None:
+    def __init__(self, config: BaseModel | None, *, plugin_name: str | None = None) -> None:
         self._config = config
+        self._plugin_name = plugin_name
         self._token: Token[BaseModel | None] | None = None
+        self._owner_token: Token[str | None] | None = None
 
     def __enter__(self) -> BaseModel | None:
         self._token = set_current_plugin_config(self._config)
+        self._owner_token = _current_plugin_config_owner.set(self._plugin_name)
         return self._config
 
     def __exit__(self, *exc_info: object) -> None:
         assert self._token is not None
+        assert self._owner_token is not None
+        _current_plugin_config_owner.reset(self._owner_token)
         reset_current_plugin_config(self._token)
 
 

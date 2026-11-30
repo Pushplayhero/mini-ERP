@@ -9,7 +9,7 @@ English | [繁體中文](README.zh-TW.md)
 > hours, and actually trust with their data. Open-source, API-first,
 > plugin-extensible ERP kernel.
 
-**This repository state = Phase 1 ("Kernel") complete + Phase 2 Platform (`platform.permissions`, `platform.plugins`, `platform.customfields`, `platform.workflow`, & `platform.integration`) complete + Phase 3 Suites complete (Week 14 `ADR-014` Purchase, Week 15 `ADR-015` Payables, Week 16 `ADR-016` Costing, & Week 17 `ADR-017` MRP — full O2C, P2P, Costing & Manufacturing loops).** Nine business
+**This repository state = Phase 1 ("Kernel") + Phase 2 Platform + Phase 3 Suites + Pre-Phase 4 Staging Hardening (`ADR-018`) + Phase 4 Taiwan Localization (`ADR-019`).** Nine business
 modules — masterdata (incl. customers & suppliers), ledger, sales, purchase,
 inventory + shipping/receiving, costing (MWA valuation / landed cost / PPV / revaluation),
 mrp (multi-level BOM / work orders / `1310` WIP / topological MRP), receivables, and payables —
@@ -28,7 +28,7 @@ phase implements.
 
 Out of scope for the kernel: untrusted plugin sandboxing (plugins are trusted in-process code, master-plan §10.3 / ADR-010), arbitrary BPMN workflow scripting or visual workflow engines (platform.workflow provides deterministic, tenant-scoped amount-threshold approval gates with strict Separation of Duties for critical business transitions per ADR-012, not arbitrary BPMN script orchestration or external human-task forms), custom fields on line/fact-level tables (`platform.customfields` governs the `custom_data JSONB` column on the 15 primary tenant-scoped business entities — customers, suppliers, products, accounts, sales orders, purchase orders, invoices, payments, vendor bills, vendor payments, cost adjustments, BOMs, work orders, journal entries, and accounting periods — via `custom_field_definitions`, `/api/v1/custom-fields`, and `app/cli/manage_custom_fields.py` per ADR-011, but not on order lines, journal lines, or stock moves, and there is no admin frontend UI), and any frontend
 (this is an API-only kernel — `/docs` is the interactive client for now).
-Taiwan-specific tax/e-invoice integration is Phase 4.
+Taiwan localization (`tw_einvoice`, `tw_tax`, `tw_reports`) ships as opt-in built-in plugins (`default_enabled=False`) under `app/plugins/`.
 
 ## Tech stack
 
@@ -53,7 +53,7 @@ invariants they must maintain *across* tables:
   bookkeeping:** A shipment posts COGS + Inventory; an invoice posts AR +
   Revenue; a payment posts Cash + AR. No money moves without two balanced
   sides.
-- **Fail-closed multi-tenancy (ORM + PostgreSQL RLS):** Queries without an active company context RAISE at the ORM layer and see/mutate zero rows under forced PostgreSQL Row-Level Security (`mini_erp_app` `NOBYPASSRLS` across all 44 single-tenant tables, ADR-018); nothing returns all rows or silently falls back.
+- **Fail-closed multi-tenancy (ORM + PostgreSQL RLS):** Queries without an active company context RAISE at the ORM layer and see/mutate zero rows under forced PostgreSQL Row-Level Security (`mini_erp_app` `NOBYPASSRLS` across all 54 single-tenant tables, ADR-018/ADR-019); nothing returns all rows or silently falls back.
 
 This codebase is a clean, minimal reference implementation of those
 rules. It is structured to be read top-to-bottom, with ADRs documenting
@@ -421,6 +421,7 @@ substitute — follow the links for the actual reasoning.
 | Costing — moving weighted average subledger, landed cost, PPV & revaluation | [ADR-016](docs/adr/ADR-016-costing.md) |
 | MRP — multi-level BOM, work orders, `1310` WIP subledger & net requirements | [ADR-017](docs/adr/ADR-017-mrp.md) |
 | Pre-Phase 4 Staging Security Hardening (VULN-06 encryption, PostgreSQL RLS, sessions, CORS/secret scan) | [ADR-018](docs/adr/ADR-018-staging-security-hardening.md) |
+| Phase 4 Taiwan Localization (`tw_einvoice` MIG 4.0, `tw_tax` 401/81B/`1260`–`2204`, `tw_reports` EAS/T-IFRS) | [ADR-019](docs/adr/ADR-019-phase4-taiwan-localization.md) |
 
 A few cross-cutting decisions that don't have their own numbered ADR but
 matter to anyone reading the code:
@@ -560,7 +561,7 @@ app/
 │   ├── customfields/ # ADR-011 custom_field_definitions service, runtime validator, /api/v1/custom-fields router
 │   ├── workflow/     # ADR-012 workflow definitions/instances service, runtime approval gate, /api/v1/workflows router
 │   └── integration/  # ADR-013 webhooks, outbox worker, batch engine, /api/v1/integrations router
-├── plugins/          # credit_limit.py — built-in customer credit limit guard manifest
+├── plugins/          # credit_limit.py + Phase 4 Taiwan localization (tw_common, tw_einvoice, tw_tax, tw_reports)
 ├── cli/              # bootstrap_admin, manage_companies, manage_reference_data, manage_plugins, manage_custom_fields, manage_workflows, manage_integrations, manage_sessions, run_outbox_worker, seed_demo, demo_o2c, demo_platform, demo_suites, replay_outbox, rebuild_ar_balances, rebuild_ap_balances, rebuild_stock_summary, rebuild_cost_summaries, rebuild_mrp_balances
 └── main.py           # FastAPI app, outermost CORS + AuthenticationMiddleware, runtime security checks, route classification, exception handlers, router mounting
 alembic/               # async migrations; single source of truth is app.core.settings

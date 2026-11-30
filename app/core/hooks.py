@@ -82,6 +82,8 @@ class HookContext:
     total: Decimal
     supplier_id: uuid.UUID | None = None
     product_id: uuid.UUID | None = None
+    invoice_id: uuid.UUID | None = None
+    invoice_no: str | None = None
 
 
 HookHandler = Callable[[AsyncSession, HookContext], Awaitable[None]]

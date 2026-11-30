@@ -169,3 +169,41 @@ class TrialBalanceLine(BaseModel):
     account_type: str
     total_debit: Decimal
     total_credit: Decimal
+
+
+class AccountBalanceRow(BaseModel):
+    """Single-snapshot opening and in-range debit/credit aggregates per account (ADR-019)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    account_id: uuid.UUID
+    account_code: str
+    account_name: str
+    account_type: str
+    opening_debit: Decimal
+    opening_credit: Decimal
+    period_debit: Decimal
+    period_credit: Decimal
+    closing_debit: Decimal
+    closing_credit: Decimal
+
+
+class GeneralLedgerLineRow(BaseModel):
+    """Read-only posted journal line row for audit register reporting (ADR-019)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    entry_id: uuid.UUID
+    entry_no: str
+    entry_date: date
+    source_type: str | None
+    source_id: uuid.UUID | None
+    reversal_of_id: uuid.UUID | None
+    line_no: int
+    account_id: uuid.UUID
+    account_code: str
+    account_name: str
+    account_type: str
+    debit: Decimal
+    credit: Decimal
+    custom_data: dict[str, Any]

@@ -186,3 +186,68 @@ async def test_pool_checkin_clears_rls_state_for_subsequent_core_connections(
                 await core_conn_ctx.execute(text("SELECT app_current_company_id()"))
             ).scalar_one()
             assert core_guc_ctx is None
+
+
+@pytest.mark.asyncio
+async def test_phase4_localization_tables_enforce_rls_isolation(
+    db_session: AsyncSession,
+) -> None:
+    """All 10 Phase 4 localization tables obey PostgreSQL RLS under mini_erp_app."""
+    co_a = await create_company(db_session, "RLSP4A")
+    co_b = await create_company(db_session, "RLSP4B")
+    await db_session.commit()
+
+    track_id = str(uuid.uuid4())
+    with company_context(co_a):
+        await db_session.execute(
+            text(
+                "INSERT INTO tw_einvoice_tracks "
+                "(id, company_id, roc_year_month, track_prefix, start_no, end_no, next_no) "
+                "VALUES (:id, :cid, '11502', 'AB', 1, 50, 1)"
+            ),
+            {"id": track_id, "cid": str(co_a)},
+        )
+        await db_session.execute(
+            text(
+                "INSERT INTO tw_tax_vouchers "
+                "(id, company_id, voucher_no, direction, roc_year_month, voucher_date, "
+                "format_code, tax_type, counterparty_name, sales_amount, tax_amount, total_amount, "
+                "status) "
+                "VALUES (:id, :cid, 'TXV-11502-000001', 'OUTPUT', '11502', '2026-01-15', "
+                "'35', 'TAXABLE', 'Co A Buyer', 1000, 50, 1050, 'ACTIVE')"
+            ),
+            {"id": str(uuid.uuid4()), "cid": str(co_a)},
+        )
+        await db_session.commit()
+
+    # Unbound context sees zero rows and cannot insert
+    assert (await db_session.execute(text("SELECT id FROM tw_einvoice_tracks"))).all() == []
+    assert (await db_session.execute(text("SELECT id FROM tw_tax_vouchers"))).all() == []
+    for tbl in (
+        "tw_einvoice_gateway_configs",
+        "tw_einvoice_tracks",
+        "tw_einvoice_documents",
+        "tw_einvoice_lines",
+        "tw_einvoice_allowances",
+        "tw_einvoice_allowance_lines",
+        "tw_einvoice_transmissions",
+        "tw_tax_vouchers",
+        "tw_tax_declarations",
+        "tw_report_account_mappings",
+    ):
+        assert (await db_session.execute(text(f"SELECT company_id FROM {tbl}"))).all() == []
+
+    # Company B cannot see or mutate Company A's track or tax voucher
+    with company_context(co_b):
+        assert (await db_session.execute(text("SELECT id FROM tw_einvoice_tracks"))).all() == []
+        assert (await db_session.execute(text("SELECT id FROM tw_tax_vouchers"))).all() == []
+        with pytest.raises(DBAPIError):
+            await db_session.execute(
+                text(
+                    "INSERT INTO tw_einvoice_gateway_configs "
+                    "(id, company_id, seller_tax_id, seller_name) "
+                    "VALUES (:id, :cid, '24536806', 'Forged Co')"
+                ),
+                {"id": str(uuid.uuid4()), "cid": str(co_a)},
+            )
+        await db_session.rollback()

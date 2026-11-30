@@ -19,12 +19,17 @@ from __future__ import annotations
 import heapq
 import importlib.metadata
 import logging
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from types import ModuleType
 from typing import Any
 
+from fastapi.routing import APIRoute
+
 from app.core import events, hooks
+from app.core.authorization import Authenticated, Public, RequiresPermission
+from app.core.plugin_routing import RequirePluginEnabled
 from app.core.plugins import (
     PluginLoadError,
     PluginManifest,
@@ -112,6 +117,57 @@ def discover_entrypoint_manifests(*, group: str = ENTRYPOINT_GROUP) -> list[Plug
         manifests.append(manifest)
 
     return manifests
+
+
+def _normalize_route_path(path: str) -> str:
+    return re.sub(r"\{[^/}]+\}", "{}", path)
+
+
+def _validate_plugin_routers(active_manifests: Sequence[PluginManifest]) -> None:
+    """Ensure plugin-contributed routers are unique, gated, and unambiguously classified."""
+    seen_routers: dict[int, str] = {}
+    seen_route_keys: dict[tuple[str, str], str] = {}
+    for m in active_manifests:
+        for rtr in m.routers:
+            rtr_id = id(rtr)
+            if rtr_id in seen_routers:
+                raise PluginLoadError(
+                    f"Router {rtr!r} is shared between plugins "
+                    f"{seen_routers[rtr_id]!r} and {m.name!r}"
+                )
+            seen_routers[rtr_id] = m.name
+            router_deps = [d.dependency for d in getattr(rtr, "dependencies", ())]
+            for route in rtr.routes:
+                if not isinstance(route, APIRoute):
+                    raise PluginLoadError(
+                        f"Plugin {m.name!r} router contains unsupported non-APIRoute {route!r}"
+                    )
+                all_deps = router_deps + [d.dependency for d in route.dependencies]
+                plugin_gates = [d for d in all_deps if isinstance(d, RequirePluginEnabled)]
+                if not any(g.plugin_name == m.name for g in plugin_gates):
+                    raise PluginLoadError(
+                        f"Plugin {m.name!r} route {route.path!r} must attach "
+                        f"RequirePluginEnabled({m.name!r}) to enforce tenant gating"
+                    )
+                markers = [
+                    d
+                    for d in all_deps
+                    if isinstance(d, Public | Authenticated | RequiresPermission)
+                ]
+                if len(markers) != 1:
+                    raise PluginLoadError(
+                        f"Plugin {m.name!r} route {route.path!r} carries {len(markers)} "
+                        "classification markers (expected exactly 1)"
+                    )
+                norm_path = _normalize_route_path(route.path)
+                for method in route.methods or ():
+                    route_key = (method, norm_path)
+                    if route_key in seen_route_keys:
+                        raise PluginLoadError(
+                            f"Plugin {m.name!r} route {method} {route.path} collides with "
+                            f"plugin {seen_route_keys[route_key]!r}"
+                        )
+                    seen_route_keys[route_key] = m.name
 
 
 def _topological_sort_manifests(
@@ -256,6 +312,7 @@ def resolve_and_validate_plugins(
                     "(violates Inductive Invariant A)"
                 )
 
+    _validate_plugin_routers(active_manifests)
     return _topological_sort_manifests(active_manifests, active_by_name)
 
 

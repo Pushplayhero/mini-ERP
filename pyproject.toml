@@ -415,6 +415,10 @@ protected_modules = [
     "app.platform.workflow",
     "app.platform.integration",
     "app.plugins",
+    "app.plugins.tw_common",
+    "app.plugins.tw_einvoice",
+    "app.plugins.tw_tax",
+    "app.plugins.tw_reports",
 ]
 allowed_importers = []
 as_packages = false

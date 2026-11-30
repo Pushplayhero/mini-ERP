@@ -8,7 +8,7 @@
 > 取代購買顧問工時來客製、而且真正能信任自己資料的鼎新。開源、
 > API-first、可用 plugin 擴充的 ERP 核心。
 
-**目前這個 repo 的狀態 = Phase 1（「Kernel」）已完成 + Phase 2 Platform（`platform.permissions`、`platform.plugins`、`platform.customfields`、`platform.workflow` 與 `platform.integration`）已完成 + Phase 3 Suites 已完成（Week 14 `ADR-014` 採購、Week 15 `ADR-015` 應付、Week 16 `ADR-016` 存貨計價與 Week 17 `ADR-017` 製造與 MRP —— O2C、P2P、成本結算與製造全線閉環）。** 九個業務模組
+**目前這個 repo 的狀態 = Phase 1（「Kernel」）+ Phase 2 Platform + Phase 3 Suites + Pre-Phase 4 安全加固（`ADR-018`）+ Phase 4 台灣本地化（`ADR-019`）。** 九個業務模組
 ——masterdata（含客戶與供應商）、ledger、sales、purchase、inventory + 出貨/收貨、costing（MWA 移動加權平均成本／附帶成本／PPV／重估）、mrp（多階 BOM／工單／`1310` 在製品／拓撲淨需求）、receivables、payables——
 在一個真正的複式簿記過帳引擎（posting engine）之上，實作了完整的
 order-to-cash（O2C）、procure-to-pay（P2P，採購單 → GR/IR 驗收 → 應付帳單 → 付款／沖款／帳齡）與製造（BOM → 工單領料／退料／完工入庫 → `1310` WIP → MWA 成品成本資本化）全線流程；每一個模組都有對應的
@@ -23,8 +23,7 @@ kernel 藍圖見 `docs/mini-erp-architecture.md`。
 
 目前核心的範疇外：不受信任插件沙箱化（plugin 為管理者安裝的受信任 in-process 程式碼，master-plan §10.3 / ADR-010）、任意 BPMN 流程圖腳本或外部表單引擎（`platform.workflow` 依據 ADR-012 提供確定性、租戶隔離、基於金額門檻與嚴格職能分工 SoD 的關鍵業務交易審批閘門，而非任意 BPMN 流程腳本或視覺化表單設計器）、明細/事實表層級的自訂欄位
 （`platform.customfields` 已透過中央欄位定義表 `custom_field_definitions`、`/api/v1/custom-fields` 與 `app/cli/manage_custom_fields.py` 治理 15 大主要租戶業務實體——客戶、供應商、商品、科目、銷售訂單、採購單、應收發票、應收付款、應付帳單、應付付款、成本調整單、BOM、工單、傳票、會計期間——的 `custom_data JSONB` 欄位，見 ADR-011；但訂單明細、傳票明細、庫存異動等明細表尚未開放，也沒有前端管理 UI）、以及任何前端（這是一個純 API 的 kernel
-——現階段 `/docs` 就是互動式的 client）。台灣特有的稅務/電子發票整合是
-Phase 4 的事。
+——現階段 `/docs` 就是互動式的 client）。台灣本地化（電子發票 `tw_einvoice`、營業稅 `tw_tax`、法定報表 `tw_reports`）以可選用內建外掛（預設關閉 `default_enabled=False`）方式實作於 `app/plugins/`。
 
 ## 技術棧
 
@@ -371,6 +370,7 @@ binary，一樣是真的 Postgres，只是不需要容器執行環境。不管�
 | Costing ——移動加權平均成本子帳、附帶成本、PPV 與存貨重估 | [ADR-016](docs/adr/ADR-016-costing.md) |
 | MRP ——多階 BOM、工單執行、`1310` WIP 明細帳與拓撲淨需求 | [ADR-017](docs/adr/ADR-017-mrp.md) |
 | Pre-Phase 4 Staging 安全加固（VULN-06 密鑰加密、PostgreSQL RLS、Session 強化與 CORS／Secret Scan） | [ADR-018](docs/adr/ADR-018-staging-security-hardening.md) |
+| Phase 4 台灣本地化（`tw_einvoice` MIG 4.0、`tw_tax` 401/81B/`1260`–`2204`、`tw_reports` EAS/T-IFRS） | [ADR-019](docs/adr/ADR-019-phase4-taiwan-localization.md) |
 
 還有幾個沒有獨立編號 ADR、但看程式碼的人一定要知道的跨模組決策：
 
@@ -495,7 +495,7 @@ app/
 │   ├── customfields/ # ADR-011 custom_field_definitions 服務、執行期驗證器、/api/v1/custom-fields router
 │   ├── workflow/     # ADR-012 workflow 定義/實例服務、執行期審批閘門、/api/v1/workflows router
 │   └── integration/  # ADR-013 webhooks、outbox worker、批次引擎、/api/v1/integrations router
-├── plugins/          # credit_limit.py ——內建客戶信用額度把關 manifest
+├── plugins/          # credit_limit.py ＋ Phase 4 台灣本地化（tw_common、tw_einvoice、tw_tax、tw_reports）
 ├── cli/              # bootstrap_admin、manage_companies、manage_reference_data、manage_plugins、manage_custom_fields、manage_workflows、manage_integrations、manage_sessions、run_outbox_worker、seed_demo、demo_o2c、demo_platform、demo_suites、replay_outbox、rebuild_ar_balances、rebuild_ap_balances、rebuild_stock_summary、rebuild_cost_summaries、rebuild_mrp_balances
 └── main.py           # FastAPI app、最外層 CORS + AuthenticationMiddleware、執行期安全驗證、路由分類、例外處理、router 掛載
 alembic/               # async migration；唯一真實來源是 app.core.settings

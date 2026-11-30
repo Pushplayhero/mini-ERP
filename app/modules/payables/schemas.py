@@ -151,3 +151,23 @@ class APAgingRow(BaseModel):
     days_90_plus: Decimal
     unapplied_payments: Decimal
     net_total: Decimal
+
+
+class VendorBillSnapshot(BaseModel):
+    """Read-only payables bill snapshot for localization plugins (ADR-019)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: uuid.UUID
+    bill_no: str
+    order_id: uuid.UUID
+    supplier_id: uuid.UUID
+    supplier_invoice_no: str | None
+    status: VendorBillStatus
+    currency_code: str
+    bill_date: date
+    due_date: date
+    total: Decimal
+    snapshot_supplier_code: str
+    snapshot_supplier_name: str
+    custom_data: dict[str, Any]

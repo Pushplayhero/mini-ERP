@@ -88,6 +88,13 @@ _STOCK_MOVES = sa_table(
     sa_column("source_type"),
     sa_column("source_id", PGUUID(as_uuid=True)),
 )
+_TW_TAX_VOUCHERS = sa_table(
+    "tw_tax_vouchers",
+    sa_column("company_id", PGUUID(as_uuid=True)),
+    sa_column("source_id", PGUUID(as_uuid=True)),
+    sa_column("status"),
+    sa_column("gui_number"),
+)
 _SOURCE_KEYED_TABLES = (_JOURNAL_ENTRIES, _STOCK_MOVES)
 
 
@@ -106,9 +113,9 @@ async def _count_effects(
     session: AsyncSession, company_id: uuid.UUID, event_type: str, source_id: object
 ) -> int | None:
     """Count source-keyed rows already recorded across every known
-    side-effect table (`_SOURCE_KEYED_TABLES`) for this `(company, event,
-    source_id)`. See that constant's comment for why this sums across
-    tables rather than checking `journal_entries` alone.
+    side-effect table (`_SOURCE_KEYED_TABLES` + `tw_tax_vouchers`) for this
+    `(company, event, source_id)`. See that constant's comment for why this sums
+    across tables rather than checking `journal_entries` alone.
 
     Returns `None` ("cannot classify") when the payload has no `source_id`
     to key off — the caller then defaults the row to "succeeded" rather
@@ -132,6 +139,31 @@ async def _count_effects(
             )
         )
         total += int(result.scalar_one())
+
+    # Include Phase 4 `tw_tax` side effects (VAT JEs + active/voided/GUI tax vouchers)
+    tw_je_count = await session.execute(
+        select(func.count())
+        .select_from(_JOURNAL_ENTRIES)
+        .where(
+            _JOURNAL_ENTRIES.c.company_id == company_id,
+            _JOURNAL_ENTRIES.c.source_type.like("tw_tax.%"),
+            _JOURNAL_ENTRIES.c.source_id == source_uuid,
+        )
+    )
+    total += int(tw_je_count.scalar_one())
+
+    tw_v_rows = (
+        await session.execute(
+            select(_TW_TAX_VOUCHERS.c.status, _TW_TAX_VOUCHERS.c.gui_number)
+            .select_from(_TW_TAX_VOUCHERS)
+            .where(
+                _TW_TAX_VOUCHERS.c.company_id == company_id,
+                _TW_TAX_VOUCHERS.c.source_id == source_uuid,
+            )
+        )
+    ).all()
+    for st, gui in tw_v_rows:
+        total += 1 + (1 if str(st).upper() == "VOIDED" else 0) + (1 if gui else 0)
     return total
 
 

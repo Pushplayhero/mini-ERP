@@ -210,7 +210,12 @@ async def _clean_tenant_tables(
         # from the application's point of view.
         await conn.execute(
             text(
-                "TRUNCATE TABLE journal_lines, journal_entries, ledger_sequences, "
+                "TRUNCATE TABLE tw_report_account_mappings, "
+                "tw_tax_declarations, tw_tax_vouchers, "
+                "tw_einvoice_transmissions, tw_einvoice_allowance_lines, tw_einvoice_allowances, "
+                "tw_einvoice_lines, tw_einvoice_documents, tw_einvoice_tracks, "
+                "tw_einvoice_gateway_configs, "
+                "journal_lines, journal_entries, ledger_sequences, "
                 "accounting_periods, cost_moves, product_cost_summaries, cost_adjustments, "
                 "costing_sequences, work_order_transactions, work_order_lines, work_orders, "
                 "bom_lines, boms, mrp_sequences, stock_moves, stock_summary, "
@@ -342,6 +347,17 @@ ALL_ADMIN_PERMISSION_CODES: frozenset[str] = frozenset(
         "platform.integration.read",
         "platform.integration.manage",
         "platform.integration.import",
+        "tw_einvoice.config.manage",
+        "tw_einvoice.track.read",
+        "tw_einvoice.track.manage",
+        "tw_einvoice.document.read",
+        "tw_einvoice.document.manage",
+        "tw_tax.voucher.read",
+        "tw_tax.voucher.manage",
+        "tw_tax.declaration.read",
+        "tw_tax.declaration.manage",
+        "tw_reports.report.read",
+        "tw_reports.mapping.manage",
     }
 )
 
