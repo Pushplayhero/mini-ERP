@@ -251,3 +251,58 @@ async def test_phase4_localization_tables_enforce_rls_isolation(
                 {"id": str(uuid.uuid4()), "cid": str(co_a)},
             )
         await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_audit_logs_enforce_rls_isolation_under_mini_erp_app(
+    db_session: AsyncSession,
+) -> None:
+    """`audit_logs` enforces PostgreSQL RLS across tenants and fails closed when unbound."""
+    co_a = await create_company(db_session, "RLSAUDA")
+    co_b = await create_company(db_session, "RLSAUDB")
+    await db_session.commit()
+
+    valid_hash = "0" * 64
+    log_a_id = str(uuid.uuid4())
+    with company_context(co_a):
+        await db_session.execute(
+            text(
+                "INSERT INTO audit_logs "
+                "(id, company_id, source, action, entity_type, entity_id, record_hash) "
+                "VALUES (:id, :cid, 'service', 'CREATE', 'customer', :eid, :h)"
+            ),
+            {"id": log_a_id, "cid": str(co_a), "eid": str(uuid.uuid4()), "h": valid_hash},
+        )
+        await db_session.commit()
+
+    # Unbound context sees zero rows and cannot insert
+    assert (await db_session.execute(text("SELECT id FROM audit_logs"))).all() == []
+    with pytest.raises(DBAPIError):
+        await db_session.execute(
+            text(
+                "INSERT INTO audit_logs "
+                "(id, company_id, source, action, entity_type, entity_id, record_hash) "
+                "VALUES (:id, :cid, 'service', 'CREATE', 'customer', :eid, :h)"
+            ),
+            {"id": str(uuid.uuid4()), "cid": str(co_a), "eid": str(uuid.uuid4()), "h": valid_hash},
+        )
+    await db_session.rollback()
+
+    # Company B sees zero rows from Company A and cannot forge a row for Company A
+    with company_context(co_b):
+        assert (await db_session.execute(text("SELECT id FROM audit_logs"))).all() == []
+        with pytest.raises(DBAPIError):
+            await db_session.execute(
+                text(
+                    "INSERT INTO audit_logs "
+                    "(id, company_id, source, action, entity_type, entity_id, record_hash) "
+                    "VALUES (:id, :cid, 'service', 'CREATE', 'customer', :eid, :h)"
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "cid": str(co_a),
+                    "eid": str(uuid.uuid4()),
+                    "h": valid_hash,
+                },
+            )
+        await db_session.rollback()

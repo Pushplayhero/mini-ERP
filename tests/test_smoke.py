@@ -44,6 +44,7 @@ async def test_authentication_middleware_leak_check(
 
     Checked across successful requests, 401 failures, and 403 failures.
     """
+    from app.core.audit import current_audit_request_metadata_or_none
     from app.core.authorization import current_actor_or_none
     from app.core.tenancy import current_company_id_or_none
     from app.platform.permissions.context import current_session_id_or_none
@@ -60,6 +61,7 @@ async def test_authentication_middleware_leak_check(
     assert current_actor_or_none() is None
     assert current_session_id_or_none() is None
     assert current_company_id_or_none() is None
+    assert current_audit_request_metadata_or_none() is None
 
     # 2. Public request
     resp = await client.get("/health")
@@ -67,6 +69,7 @@ async def test_authentication_middleware_leak_check(
     assert current_actor_or_none() is None
     assert current_session_id_or_none() is None
     assert current_company_id_or_none() is None
+    assert current_audit_request_metadata_or_none() is None
 
     # 3. Authenticated request success (200)
     company_id = await create_company(db_session, "SMOKECO1")
@@ -82,6 +85,7 @@ async def test_authentication_middleware_leak_check(
     assert current_actor_or_none() is None
     assert current_session_id_or_none() is None
     assert current_company_id_or_none() is None
+    assert current_audit_request_metadata_or_none() is None
 
     # 4. Authenticated disabled user (403)
     user = await db_session.get(User, user_id)
@@ -93,6 +97,7 @@ async def test_authentication_middleware_leak_check(
     assert current_actor_or_none() is None
     assert current_session_id_or_none() is None
     assert current_company_id_or_none() is None
+    assert current_audit_request_metadata_or_none() is None
 
     # 5. Authenticated user lacking route permission (403 ActionDeniedError)
     await create_role_without_permissions(db_session, "empty_role")
@@ -113,6 +118,7 @@ async def test_authentication_middleware_leak_check(
     assert current_actor_or_none() is None
     assert current_session_id_or_none() is None
     assert current_company_id_or_none() is None
+    assert current_audit_request_metadata_or_none() is None
 
 
 @pytest.mark.asyncio

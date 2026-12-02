@@ -38,6 +38,7 @@ class BatchEntityType(StrEnum):
     PRODUCT_COST_SUMMARY = "product_cost_summary"
     BOM = "bom"
     WORK_ORDER = "work_order"
+    AUDIT_LOG = "audit_log"
 
 
 class BatchDataFormat(StrEnum):

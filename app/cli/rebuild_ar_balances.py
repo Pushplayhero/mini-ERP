@@ -52,11 +52,20 @@ from sqlalchemy import table as sa_table
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.audit import set_audit_sink
+from app.core.authorization import ActorContext, actor_context
 from app.core.db import dispose_engine, get_session_factory
 from app.core.tenancy import company_context
 from app.modules.receivables.models import Invoice, InvoiceStatus, Payment, PaymentAllocation
+from app.platform.audit.capture import install_orm_audit_listener, record_explicit_audit_event
 
 logger = logging.getLogger("app.cli.rebuild_ar_balances")
+
+REBUILD_AR_CLI_ACTOR = ActorContext(
+    user_id=uuid.UUID("00000000-0000-0000-0000-000000000019"),
+    permission_codes=frozenset(),
+    is_system_actor=True,
+)
 
 # Lightweight Core reference to `companies` — same pattern
 # `rebuild_stock_summary` uses to iterate companies without pulling in the
@@ -78,8 +87,10 @@ async def _rebuild_company(
 
     See module docstring for the full lock-before-sum correctness argument.
     """
+    install_orm_audit_listener()
+    set_audit_sink(record_explicit_audit_event)
     async with session_factory() as session:
-        with company_context(company_id):
+        with actor_context(REBUILD_AR_CLI_ACTOR), company_context(company_id):
             locked_payments = await session.execute(
                 select(Payment)
                 .where(Payment.company_id == company_id)

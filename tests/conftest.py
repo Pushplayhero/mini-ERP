@@ -230,6 +230,7 @@ async def _clean_tenant_tables(
                 "customers, suppliers, products, accounts, outbox, company_plugins, "
                 "custom_field_definitions, "
                 "workflow_approval_logs, workflow_instances, workflow_steps, workflow_definitions, "
+                "audit_logs, "
                 "companies, "
                 # ADR-009 / WEEK9 Slice B: `users` is real per-test data (an
                 # email a test creates), not a shared catalog like
@@ -347,6 +348,7 @@ ALL_ADMIN_PERMISSION_CODES: frozenset[str] = frozenset(
         "platform.integration.read",
         "platform.integration.manage",
         "platform.integration.import",
+        "platform.audit.read",
         "tw_einvoice.config.manage",
         "tw_einvoice.track.read",
         "tw_einvoice.track.manage",

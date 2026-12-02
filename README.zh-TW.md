@@ -8,7 +8,7 @@
 > 取代購買顧問工時來客製、而且真正能信任自己資料的鼎新。開源、
 > API-first、可用 plugin 擴充的 ERP 核心。
 
-**目前這個 repo 的狀態 = Phase 1（「Kernel」）+ Phase 2 Platform + Phase 3 Suites + Pre-Phase 4 安全加固（`ADR-018`）+ Phase 4 台灣本地化（`ADR-019`）。** 九個業務模組
+**目前這個 repo 的狀態 = Phase 1（「Kernel」）+ Phase 2 Platform + Phase 3 Suites + Pre-Phase 4 安全加固（`ADR-018`）+ Phase 4 台灣本地化（`ADR-019`）+ Phase 5A 不可變稽核軌跡（`ADR-020`）。** 九個業務模組
 ——masterdata（含客戶與供應商）、ledger、sales、purchase、inventory + 出貨/收貨、costing（MWA 移動加權平均成本／附帶成本／PPV／重估）、mrp（多階 BOM／工單／`1310` 在製品／拓撲淨需求）、receivables、payables——
 在一個真正的複式簿記過帳引擎（posting engine）之上，實作了完整的
 order-to-cash（O2C）、procure-to-pay（P2P，採購單 → GR/IR 驗收 → 應付帳單 → 付款／沖款／帳齡）與製造（BOM → 工單領料／退料／完工入庫 → `1310` WIP → MWA 成品成本資本化）全線流程；每一個模組都有對應的
@@ -373,6 +373,7 @@ binary，一樣是真的 Postgres，只是不需要容器執行環境。不管�
 | MRP ——多階 BOM、工單執行、`1310` WIP 明細帳與拓撲淨需求 | [ADR-017](docs/adr/ADR-017-mrp.md) |
 | Pre-Phase 4 Staging 安全加固（VULN-06 密鑰加密、PostgreSQL RLS、Session 強化與 CORS／Secret Scan） | [ADR-018](docs/adr/ADR-018-staging-security-hardening.md) |
 | Phase 4 台灣本地化（`tw_einvoice` MIG 4.0、`tw_tax` 401/81B/`1260`–`2204`、`tw_reports` EAS/T-IFRS） | [ADR-019](docs/adr/ADR-019-phase4-taiwan-localization.md) |
+| Phase 5A 不可變稽核軌跡（`platform.audit`、混合 ORM/Core 擷取、Compare-Then-Redact、SHA-256 `record_hash`） | [ADR-020](docs/adr/ADR-020-platform-audit.md) |
 
 還有幾個沒有獨立編號 ADR、但看程式碼的人一定要知道的跨模組決策：
 
@@ -393,7 +394,7 @@ binary，一樣是真的 Postgres，只是不需要容器執行環境。不管�
 每一個 `INSERT` 的 `company_id` 都是從 `require_current_company_id()` 蓋上去的，絕不會來自 client
 輸入（`*Create` 這些 schema 根本沒有 `company_id` 欄位），且 PostgreSQL 強制列級安全性
 （Forced RLS，`mini_erp_app` / `NOBYPASSRLS` 角色上的 `tenant_isolation_policy`）已在全系統
-**54 張單租戶表**強制驗證 `company_id = current_setting('app.current_company_id')`（`ADR-018` / `ADR-019`）。
+**55 張單租戶表**強制驗證 `company_id = current_setting('app.current_company_id')`（`ADR-018` / `ADR-019` / `ADR-020`）。
 存取受 `platform.permissions` 的 Bearer Session 與精細權限檢查所保護。
 
 **金額（Money）。** 每一個金額欄位都是 `NUMERIC(20, 6)`；
@@ -474,6 +475,8 @@ TOCTOU 競爭條件；業務模組在建立與更新時僅透過輕量核心埠�
 
 **外部整合與批次資料交換（Integrations & batch exchange）。** 外部 Webhook 訂閱（`app/platform/integration/`）透過獨立的 PostgreSQL `SKIP LOCKED` Outbox Worker（`app/cli/run_outbox_worker.py`）派送已提交之 `outbox` 領域事件，並搭配協定與埠號白名單、IP 鎖定 TCP 連線（`_PinnedIPNetworkBackend` 防範 DNS rebinding TOCTOU）、位元組上限串流讀取、`asyncio.timeout` 時限保護，以及支援金鑰輪換重疊窗口的 HMAC-SHA256 `X-Webhook-Signature: t=...,v1=...` 簽章（見 ADR-013）。同步 CSV/JSON 主檔匯入與業務單據匯出透過核心整合埠（`app/core/integration.py`）執行，具備自訂欄位型別驗證、純文字原樣保留與僅於 CSV 匯出端套用的強化型公式注入防護，由 `/api/v1/integrations` 與 `app/cli/manage_integrations.py` 提供管理介面。
 
+**不可變稽核軌跡（Immutable audit trail）。** 第 6 個平台模組（`app/platform/audit/`，`ADR-020`）結合 SQLAlchemy `Session.before_flush` 自動攔截全系統 42 張受稽核 `TenantScopedMixin` 資料表與核心埠（`app/core/audit.py`）顯式事件（涵蓋 `costing.sync_standard_cost`、成功認證工作階段生命週期 `AUTH_*` 與 `BATCH_EXPORT`）。所有紀錄於同一交易內原子寫入，經先比對後遮罩（`"[REDACTED]"`）保護機敏密鑰並計算無鎖定 Canonical SHA-256 `record_hash`，存入具備強制 PostgreSQL RLS（`55` 表）、`mini_erp_app` 僅 `SELECT`/`INSERT` 權限與 `trg_audit_logs_immutable` 觸發器之 `audit_logs`；並提供唯讀查詢／匯出端點（`/api/v1/audit/logs*`、`platform.audit.read`）、`BatchEntityType.AUDIT_LOG` 批次匯出及 `app/cli/manage_audit.py`（`verify-integrity` / `export-archive`）。
+
 ## 專案目錄結構
 
 ```
@@ -495,9 +498,10 @@ app/
 │   ├── plugins/      # ADR-010 拓撲載入器、company_plugins 服務、/api/v1/plugins router
 │   ├── customfields/ # ADR-011 custom_field_definitions 服務、執行期驗證器、/api/v1/custom-fields router
 │   ├── workflow/     # ADR-012 workflow 定義/實例服務、執行期審批閘門、/api/v1/workflows router
-│   └── integration/  # ADR-013 webhooks、outbox worker、批次引擎、/api/v1/integrations router
+│   ├── integration/  # ADR-013 webhooks、outbox worker、批次引擎、/api/v1/integrations router
+│   └── audit/        # ADR-020 不可變 audit_logs、ORM/Core 擷取、Compare-Then-Redact、/api/v1/audit router
 ├── plugins/          # credit_limit.py ＋ Phase 4 台灣本地化（tw_common、tw_einvoice、tw_tax、tw_reports）
-├── cli/              # bootstrap_admin、manage_companies、manage_reference_data、manage_plugins、manage_custom_fields、manage_workflows、manage_integrations、manage_sessions、run_outbox_worker、seed_demo、demo_o2c、demo_platform、demo_suites、demo_taiwan、replay_outbox、rebuild_ar_balances、rebuild_ap_balances、rebuild_stock_summary、rebuild_cost_summaries、rebuild_mrp_balances
+├── cli/              # bootstrap_admin、manage_companies、manage_reference_data、manage_plugins、manage_custom_fields、manage_workflows、manage_integrations、manage_audit、manage_sessions、run_outbox_worker、seed_demo、demo_o2c、demo_platform、demo_suites、demo_taiwan、replay_outbox、rebuild_ar_balances、rebuild_ap_balances、rebuild_stock_summary、rebuild_cost_summaries、rebuild_mrp_balances
 └── main.py           # FastAPI app、最外層 CORS + AuthenticationMiddleware、執行期安全驗證、路由分類、例外處理、router 掛載
 alembic/               # async migration；唯一真實來源是 app.core.settings
 scripts/               # secret_scan.py（ADR-018）、d5_security_gate.py

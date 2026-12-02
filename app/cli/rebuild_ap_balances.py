@@ -24,6 +24,8 @@ from sqlalchemy import table as sa_table
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.audit import set_audit_sink
+from app.core.authorization import ActorContext, actor_context
 from app.core.db import dispose_engine, get_session_factory
 from app.core.tenancy import company_context
 from app.modules.payables.models import (
@@ -32,8 +34,15 @@ from app.modules.payables.models import (
     VendorPayment,
     VendorPaymentAllocation,
 )
+from app.platform.audit.capture import install_orm_audit_listener, record_explicit_audit_event
 
 logger = logging.getLogger("app.cli.rebuild_ap_balances")
+
+REBUILD_AP_CLI_ACTOR = ActorContext(
+    user_id=uuid.UUID("00000000-0000-0000-0000-00000000001a"),
+    permission_codes=frozenset(),
+    is_system_actor=True,
+)
 
 _COMPANIES = sa_table("companies", sa_column("id", PGUUID(as_uuid=True)), sa_column("code"))
 
@@ -49,8 +58,10 @@ async def _rebuild_company(
     session_factory: async_sessionmaker[AsyncSession], company_id: uuid.UUID
 ) -> tuple[int, int]:
     """Rebuild one company's vendor bill/payment balances inside a single transaction."""
+    install_orm_audit_listener()
+    set_audit_sink(record_explicit_audit_event)
     async with session_factory() as session:
-        with company_context(company_id):
+        with actor_context(REBUILD_AP_CLI_ACTOR), company_context(company_id):
             locked_payments = await session.execute(
                 select(VendorPayment)
                 .where(VendorPayment.company_id == company_id)

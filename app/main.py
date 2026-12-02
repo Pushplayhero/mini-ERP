@@ -36,6 +36,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import Match
 
 from app.core import events
+from app.core.audit import (
+    AuditRequestMetadata,
+    reset_audit_request_metadata,
+    set_audit_request_metadata,
+    set_audit_sink,
+)
 from app.core.authorization import (
     Authenticated,
     Public,
@@ -75,6 +81,9 @@ from app.modules.receivables import events as receivables_events
 from app.modules.receivables.router import router as receivables_router
 from app.modules.sales import events as sales_events
 from app.modules.sales.router import router as sales_router
+from app.platform.audit import capture as audit_capture
+from app.platform.audit import service as audit_service
+from app.platform.audit.router import router as audit_router
 from app.platform.customfields import service as customfields_service
 from app.platform.customfields.router import router as customfields_router
 from app.platform.integration.router import router as integration_router
@@ -230,6 +239,9 @@ async def authentication_middleware(
     active user session.
     """
     is_auth_route = request.url.path == "/auth" or request.url.path.startswith("/auth/")
+    client_ip = request.client.host if request.client is not None else None
+    user_agent = request.headers.get("user-agent")
+    request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
 
     def _finalize_auth_headers(resp: Response) -> Response:
         if is_auth_route:
@@ -246,7 +258,17 @@ async def authentication_middleware(
 
     route = _match_route(request)
     if route is not None and _route_is_public(route):
-        return _finalize_auth_headers(await call_next(request))
+        pub_audit_token = set_audit_request_metadata(
+            AuditRequestMetadata(
+                ip_address=client_ip,
+                user_agent=user_agent,
+                request_id=request_id,
+            )
+        )
+        try:
+            return _finalize_auth_headers(await call_next(request))
+        finally:
+            reset_audit_request_metadata(pub_audit_token)
 
     auth_header = request.headers.get("authorization")
     parts = auth_header.split(maxsplit=1) if auth_header else []
@@ -275,9 +297,18 @@ async def authentication_middleware(
     actor_token = set_current_actor(resolved.actor_context)
     session_token = set_current_session_id(resolved.session_id)
     company_token = set_current_company_id(resolved.active_company_id)
+    audit_meta_token = set_audit_request_metadata(
+        AuditRequestMetadata(
+            session_id=resolved.session_id,
+            ip_address=client_ip,
+            user_agent=user_agent,
+            request_id=request_id,
+        )
+    )
     try:
         return _finalize_auth_headers(await call_next(request))
     finally:
+        reset_audit_request_metadata(audit_meta_token)
         reset_current_company_id(company_token)
         reset_current_session_id(session_token)
         reset_current_actor(actor_token)
@@ -342,6 +373,7 @@ app.include_router(plugins_router, prefix="/api/v1")
 app.include_router(customfields_router, prefix="/api/v1")
 app.include_router(workflow_router, prefix="/api/v1")
 app.include_router(integration_router, prefix="/api/v1")
+app.include_router(audit_router, prefix="/api/v1")
 
 
 # ---------------------------------------------------------------------------
@@ -603,6 +635,8 @@ for _plugin_manifest in plugins_loader.bootstrap_plugins(BUILTIN_PLUGIN_MANIFEST
 set_custom_data_validator(customfields_service.validate_and_normalize_custom_data_unchecked)
 set_workflow_approval_gate(workflow_service.verify_workflow_approval_unchecked)
 set_workflow_target_resolver(workflow_service.resolve_workflow_target_unchecked)
+audit_capture.install_orm_audit_listener()
+set_audit_sink(audit_capture.record_explicit_audit_event)
 
 
 # ---------------------------------------------------------------------------
@@ -966,6 +1000,7 @@ def register_default_export_providers() -> None:
     register_export_provider(BatchEntityType.PRODUCT_COST_SUMMARY, _export_product_cost_summaries)
     register_export_provider(BatchEntityType.BOM, _export_boms)
     register_export_provider(BatchEntityType.WORK_ORDER, _export_work_orders)
+    register_export_provider(BatchEntityType.AUDIT_LOG, audit_service.export_audit_logs_for_batch)
 
 
 register_default_export_providers()

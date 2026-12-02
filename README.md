@@ -9,7 +9,7 @@ English | [繁體中文](README.zh-TW.md)
 > hours, and actually trust with their data. Open-source, API-first,
 > plugin-extensible ERP kernel.
 
-**This repository state = Phase 1 ("Kernel") + Phase 2 Platform + Phase 3 Suites + Pre-Phase 4 Staging Hardening (`ADR-018`) + Phase 4 Taiwan Localization (`ADR-019`).** Nine business
+**This repository state = Phase 1 ("Kernel") + Phase 2 Platform + Phase 3 Suites + Pre-Phase 4 Staging Hardening (`ADR-018`) + Phase 4 Taiwan Localization (`ADR-019`) + Phase 5A Immutable Audit Trail (`ADR-020`).** Nine business
 modules — masterdata (incl. customers & suppliers), ledger, sales, purchase,
 inventory + shipping/receiving, costing (MWA valuation / landed cost / PPV / revaluation),
 mrp (multi-level BOM / work orders / `1310` WIP / topological MRP), receivables, and payables —
@@ -53,7 +53,7 @@ invariants they must maintain *across* tables:
   bookkeeping:** A shipment posts COGS + Inventory; an invoice posts AR +
   Revenue; a payment posts Cash + AR. No money moves without two balanced
   sides.
-- **Fail-closed multi-tenancy (ORM + PostgreSQL RLS):** Queries without an active company context RAISE at the ORM layer and see/mutate zero rows under forced PostgreSQL Row-Level Security (`mini_erp_app` `NOBYPASSRLS` across all 54 single-tenant tables, ADR-018/ADR-019); nothing returns all rows or silently falls back.
+- **Fail-closed multi-tenancy (ORM + PostgreSQL RLS):** Queries without an active company context RAISE at the ORM layer and see/mutate zero rows under forced PostgreSQL Row-Level Security (`mini_erp_app` `NOBYPASSRLS` across all 55 single-tenant tables, ADR-018/ADR-019/ADR-020); nothing returns all rows or silently falls back.
 
 This codebase is a clean, minimal reference implementation of those
 rules. It is structured to be read top-to-bottom, with ADRs documenting
@@ -429,6 +429,7 @@ substitute — follow the links for the actual reasoning.
 | MRP — multi-level BOM, work orders, `1310` WIP subledger & net requirements | [ADR-017](docs/adr/ADR-017-mrp.md) |
 | Pre-Phase 4 Staging Security Hardening (VULN-06 encryption, PostgreSQL RLS, sessions, CORS/secret scan) | [ADR-018](docs/adr/ADR-018-staging-security-hardening.md) |
 | Phase 4 Taiwan Localization (`tw_einvoice` MIG 4.0, `tw_tax` 401/81B/`1260`–`2204`, `tw_reports` EAS/T-IFRS) | [ADR-019](docs/adr/ADR-019-phase4-taiwan-localization.md) |
+| Phase 5A Immutable Audit Trail (`platform.audit`, hybrid ORM/Core capture, Compare-Then-Redact, SHA-256 `record_hash`) | [ADR-020](docs/adr/ADR-020-platform-audit.md) |
 
 A few cross-cutting decisions that don't have their own numbered ADR but
 matter to anyone reading the code:
@@ -452,7 +453,7 @@ every `INSERT` stamps `company_id` from `require_current_company_id()`, never
 from client input (`*Create` schemas have no `company_id` field at all), AND
 PostgreSQL forced Row-Level Security (`tenant_isolation_policy` under `mini_erp_app`,
 `NOBYPASSRLS`) enforces `company_id = current_setting('app.current_company_id')`
-on all **54** single-tenant tables (`ADR-018` / `ADR-019`). Access is guarded by
+on all **55** single-tenant tables (`ADR-018` / `ADR-019` / `ADR-020`). Access is guarded by
 `platform.permissions` bearer sessions and granular permission enforcement.
 
 **Money.** Every monetary column is `NUMERIC(20, 6)`; `exchange_rates.rate`
@@ -550,6 +551,8 @@ are exposed via `/api/v1/workflows` and `app/cli/manage_workflows.py`.
 
 **External integrations & batch exchange.** Outbound webhook subscriptions (`app/platform/integration/`) deliver committed `outbox` events through a standalone PostgreSQL `SKIP LOCKED` outbox worker (`app/cli/run_outbox_worker.py`), protected by scheme/port allowlists, IP-pinned TCP connections against DNS rebinding (`_PinnedIPNetworkBackend`), bounded raw response streams, `asyncio.timeout` guards, and HMAC-SHA256 `X-Webhook-Signature: t=...,v1=...` signatures with dual-secret rotation overlap (`ADR-013`). Synchronous CSV/JSON master-data imports and business-entity exports execute through the Core integration port (`app/core/integration.py`) with custom-field validation, literal text preservation, and hardened export CSV formula-injection neutralization, managed via `/api/v1/integrations` and `app/cli/manage_integrations.py`.
 
+**Immutable audit trail.** The 6th platform module (`app/platform/audit/`, `ADR-020`) pairs automatic SQLAlchemy `Session.before_flush` capture across all 42 audited `TenantScopedMixin` tables with explicit Core Port (`app/core/audit.py`) events for `costing.sync_standard_cost`, successful authentication lifecycle (`AUTH_*`), and `BATCH_EXPORT`. All writes run atomically inside the caller's transaction, Compare-Then-Redact secrets (`"[REDACTED]"`), compute lock-free canonical SHA-256 `record_hash` digests, and write to `audit_logs` protected by PostgreSQL forced RLS (`55` tables), `SELECT`/`INSERT`-only `mini_erp_app` privileges, and `BEFORE UPDATE OR DELETE` trigger `trg_audit_logs_immutable`. Read-only query/export APIs (`/api/v1/audit/logs*`, `platform.audit.read`), `BatchEntityType.AUDIT_LOG` export support, and `app/cli/manage_audit.py` (`verify-integrity`, `export-archive`) complete enterprise auditability.
+
 ## Project layout
 
 ```
@@ -571,9 +574,10 @@ app/
 │   ├── plugins/      # ADR-010 topological loader, company_plugins service, /api/v1/plugins router
 │   ├── customfields/ # ADR-011 custom_field_definitions service, runtime validator, /api/v1/custom-fields router
 │   ├── workflow/     # ADR-012 workflow definitions/instances service, runtime approval gate, /api/v1/workflows router
-│   └── integration/  # ADR-013 webhooks, outbox worker, batch engine, /api/v1/integrations router
+│   ├── integration/  # ADR-013 webhooks, outbox worker, batch engine, /api/v1/integrations router
+│   └── audit/        # ADR-020 immutable audit_logs, ORM/Core capture, Compare-Then-Redact, /api/v1/audit router
 ├── plugins/          # credit_limit.py + Phase 4 Taiwan localization (tw_common, tw_einvoice, tw_tax, tw_reports)
-├── cli/              # bootstrap_admin, manage_companies, manage_reference_data, manage_plugins, manage_custom_fields, manage_workflows, manage_integrations, manage_sessions, run_outbox_worker, seed_demo, demo_o2c, demo_platform, demo_suites, demo_taiwan, replay_outbox, rebuild_ar_balances, rebuild_ap_balances, rebuild_stock_summary, rebuild_cost_summaries, rebuild_mrp_balances
+├── cli/              # bootstrap_admin, manage_companies, manage_reference_data, manage_plugins, manage_custom_fields, manage_workflows, manage_integrations, manage_audit, manage_sessions, run_outbox_worker, seed_demo, demo_o2c, demo_platform, demo_suites, demo_taiwan, replay_outbox, rebuild_ar_balances, rebuild_ap_balances, rebuild_stock_summary, rebuild_cost_summaries, rebuild_mrp_balances
 └── main.py           # FastAPI app, outermost CORS + AuthenticationMiddleware, runtime security checks, route classification, exception handlers, router mounting
 alembic/               # async migrations; single source of truth is app.core.settings
 scripts/               # secret_scan.py (ADR-018), d5_security_gate.py

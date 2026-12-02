@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import secrets
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -22,6 +23,7 @@ from argon2.exceptions import VerifyMismatchError
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit import AuditAction, AuditEventSpec, AuditSource, record_audit_event
 from app.core.authorization import (
     ActorContext,
     current_actor_or_none,
@@ -29,6 +31,7 @@ from app.core.authorization import (
 )
 from app.core.exceptions import AppError
 from app.core.settings import Settings, get_settings
+from app.core.tenancy import company_context
 from app.platform.permissions.context import (
     InvalidSessionError as InvalidSessionError,  # noqa: PLC0414
 )
@@ -258,7 +261,25 @@ async def login(
         user_agent=_truncate_metadata(user_agent, 255),
     )
     session.add(session_row)
-    await session.commit()
+    await session.flush()
+    with company_context(active_company_id):
+        await record_audit_event(
+            session,
+            AuditEventSpec(
+                entity_type="session",
+                entity_id=str(session_row.id),
+                action=AuditAction.AUTH_LOGIN.value,
+                source=AuditSource.AUTH,
+                after_state={"user_id": user.id, "active_company_id": active_company_id},
+                company_id=active_company_id,
+                actor_id=user.id,
+                actor_is_system=False,
+                session_id=session_row.id,
+                ip_address=ip_address,
+                user_agent=user_agent,
+            ),
+        )
+        await session.commit()
     await session.refresh(session_row)
 
     return LoginResult(
@@ -377,9 +398,65 @@ async def switch_company(session: AsyncSession, company_id: uuid.UUID) -> uuid.U
             f"User {session_row.user_id} is not entitled to company {company_id}."
         )
 
+    previous_company_id = session_row.active_company_id
     session_row.active_company_id = company_id
     session_row.last_active_at = now
-    await session.commit()
+    if previous_company_id != company_id:
+        with company_context(previous_company_id):
+            await record_audit_event(
+                session,
+                AuditEventSpec(
+                    entity_type="session",
+                    entity_id=str(session_row.id),
+                    action=AuditAction.AUTH_SWITCH_COMPANY.value,
+                    source=AuditSource.AUTH,
+                    before_state={
+                        "active_company_id": previous_company_id,
+                        "direction": "outbound",
+                    },
+                    after_state={"switched": True, "direction": "outbound"},
+                    company_id=previous_company_id,
+                    actor_id=session_row.user_id,
+                    actor_is_system=False,
+                    session_id=session_row.id,
+                ),
+            )
+            await session.flush()
+        with company_context(company_id):
+            await record_audit_event(
+                session,
+                AuditEventSpec(
+                    entity_type="session",
+                    entity_id=str(session_row.id),
+                    action=AuditAction.AUTH_SWITCH_COMPANY.value,
+                    source=AuditSource.AUTH,
+                    before_state={"switched": True, "direction": "inbound"},
+                    after_state={"active_company_id": company_id, "direction": "inbound"},
+                    company_id=company_id,
+                    actor_id=session_row.user_id,
+                    actor_is_system=False,
+                    session_id=session_row.id,
+                ),
+            )
+            await session.commit()
+    else:
+        with company_context(company_id):
+            await record_audit_event(
+                session,
+                AuditEventSpec(
+                    entity_type="session",
+                    entity_id=str(session_row.id),
+                    action=AuditAction.AUTH_SWITCH_COMPANY.value,
+                    source=AuditSource.AUTH,
+                    before_state={"active_company_id": company_id, "direction": "same_company"},
+                    after_state={"active_company_id": company_id, "direction": "same_company"},
+                    company_id=company_id,
+                    actor_id=session_row.user_id,
+                    actor_is_system=False,
+                    session_id=session_row.id,
+                ),
+            )
+            await session.commit()
     return company_id
 
 
@@ -392,7 +469,22 @@ async def rotate_session(session: AsyncSession) -> RotateSessionResult:
     new_raw_token = secrets.token_urlsafe(32)
     session_row.token_hash = _hash_token(new_raw_token)
     session_row.last_active_at = now
-    await session.commit()
+    with company_context(session_row.active_company_id):
+        await record_audit_event(
+            session,
+            AuditEventSpec(
+                entity_type="session",
+                entity_id=str(session_row.id),
+                action=AuditAction.AUTH_ROTATE_SESSION.value,
+                source=AuditSource.AUTH,
+                after_state={"rotated": True},
+                company_id=session_row.active_company_id,
+                actor_id=user.id,
+                actor_is_system=False,
+                session_id=session_row.id,
+            ),
+        )
+        await session.commit()
 
     return RotateSessionResult(
         raw_token=new_raw_token,
@@ -419,8 +511,25 @@ async def logout(session: AsyncSession) -> None:
 
     _assert_current_actor_owns_session(session_row)
 
+    target_company_id = session_row.active_company_id
+    actor_user_id = session_row.user_id
     await session.delete(session_row)
-    await session.commit()
+    with company_context(target_company_id):
+        await record_audit_event(
+            session,
+            AuditEventSpec(
+                entity_type="session",
+                entity_id=str(session_id),
+                action=AuditAction.AUTH_LOGOUT.value,
+                source=AuditSource.AUTH,
+                before_state={"active_company_id": target_company_id},
+                company_id=target_company_id,
+                actor_id=actor_user_id,
+                actor_is_system=False,
+                session_id=session_id,
+            ),
+        )
+        await session.commit()
 
 
 def _rowcount(result: object) -> int:
@@ -432,11 +541,40 @@ async def logout_all(session: AsyncSession) -> int:
     """Revoke every active session owned by the current authenticated user."""
     settings = get_settings()
     now = datetime.now(UTC)
-    _, user = await _lock_owned_active_session(session, now=now, settings=settings)
+    session_row, user = await _lock_owned_active_session(session, now=now, settings=settings)
+    target_company_id = session_row.active_company_id
+    current_sid = session_row.id
 
-    res = await session.execute(delete(SessionModel).where(SessionModel.user_id == user.id))
+    res = await session.execute(
+        delete(SessionModel)
+        .where(SessionModel.user_id == user.id)
+        .returning(SessionModel.active_company_id)
+    )
+    revoked_company_ids = list(res.scalars().all())
+    revoked = len(revoked_company_ids)
+    counts_by_company = Counter(revoked_company_ids)
+    counts_by_company.setdefault(target_company_id, 0)
+
+    for cid, cid_count in sorted(counts_by_company.items(), key=lambda item: str(item[0])):
+        is_origin = cid == target_company_id
+        with company_context(cid):
+            await record_audit_event(
+                session,
+                AuditEventSpec(
+                    entity_type="session" if is_origin else "user",
+                    entity_id=str(current_sid) if is_origin else str(user.id),
+                    action=AuditAction.AUTH_LOGOUT_ALL.value,
+                    source=AuditSource.AUTH,
+                    after_state={"revoked_sessions": cid_count},
+                    company_id=cid,
+                    actor_id=user.id,
+                    actor_is_system=False,
+                    session_id=current_sid if is_origin else None,
+                ),
+            )
+            await session.flush()
     await session.commit()
-    return _rowcount(res)
+    return revoked
 
 
 async def purge_expired_sessions(session: AsyncSession) -> int:
@@ -463,9 +601,37 @@ async def revoke_user_sessions_by_email(
     user = await session.scalar(select(User).where(func.lower(User.email) == email.strip().lower()))
     if user is None:
         return None, 0
-    res = await session.execute(delete(SessionModel).where(SessionModel.user_id == user.id))
+    res = await session.execute(
+        delete(SessionModel)
+        .where(SessionModel.user_id == user.id)
+        .returning(SessionModel.active_company_id)
+    )
+    revoked_company_ids = list(res.scalars().all())
+    revoked = len(revoked_company_ids)
+    counts_by_company = Counter(revoked_company_ids)
+    actor = current_actor_or_none()
+    for cid, cid_count in sorted(counts_by_company.items(), key=lambda item: str(item[0])):
+        with company_context(cid):
+            await record_audit_event(
+                session,
+                AuditEventSpec(
+                    entity_type="user",
+                    entity_id=str(user.id),
+                    action=AuditAction.AUTH_LOGOUT_ALL.value,
+                    source=AuditSource.CLI,
+                    after_state={
+                        "revoked_sessions": cid_count,
+                        "reason": "operator_revoke",
+                    },
+                    company_id=cid,
+                    actor_id=actor.user_id if actor is not None else None,
+                    actor_is_system=True,
+                    session_id=None,
+                ),
+            )
+            await session.flush()
     await session.commit()
-    return user.id, _rowcount(res)
+    return user.id, revoked
 
 
 # ---------------------------------------------------------------------------

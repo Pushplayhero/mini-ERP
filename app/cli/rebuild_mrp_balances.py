@@ -23,12 +23,21 @@ from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
+from app.core.audit import set_audit_sink
+from app.core.authorization import ActorContext, actor_context
 from app.core.db import dispose_engine, get_session_factory
 from app.core.locking import acquire_company_advisory_lock
 from app.core.tenancy import company_context
 from app.modules.mrp.models import WorkOrder, WorkOrderTransaction, WorkOrderTxType
+from app.platform.audit.capture import install_orm_audit_listener, record_explicit_audit_event
 
 logger = logging.getLogger("app.cli.rebuild_mrp_balances")
+
+REBUILD_MRP_CLI_ACTOR = ActorContext(
+    user_id=uuid.UUID("00000000-0000-0000-0000-00000000001b"),
+    permission_codes=frozenset(),
+    is_system_actor=True,
+)
 
 _COMPANIES = sa_table("companies", sa_column("id", PGUUID(as_uuid=True)), sa_column("code"))
 _MONEY_QUANTUM = Decimal("0.000001")
@@ -48,8 +57,10 @@ class RebuildSummary:
 async def _rebuild_company(
     session_factory: async_sessionmaker[AsyncSession], company_id: uuid.UUID
 ) -> int:
+    install_orm_audit_listener()
+    set_audit_sink(record_explicit_audit_event)
     async with session_factory() as session:
-        with company_context(company_id):
+        with actor_context(REBUILD_MRP_CLI_ACTOR), company_context(company_id):
             await acquire_company_advisory_lock(session, company_id, exclusive=True)
             wos = (
                 (

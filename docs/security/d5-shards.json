@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "expected_total_files": 361,
+  "expected_total_files": 377,
   "common_knowledge_base": [
     "SECURITY.md",
     "docs/security/threat-model.md",
@@ -10,7 +10,7 @@
     "micro-v2": {
       "schema_version": "2.0",
       "activation": "active",
-      "expected_total_files": 361,
+      "expected_total_files": 377,
       "model": "gpt-5.6-sol",
       "effort": "high",
       "session_capacity": 3,
@@ -41,7 +41,7 @@
       ],
       "units": {
         "u01_identity": {
-          "expected_file_count": 64,
+          "expected_file_count": 74,
           "paths": [
             "app/platform",
             "app/core/authorization.py",
@@ -78,8 +78,9 @@
           ]
         },
         "u03_events_hooks": {
-          "expected_file_count": 16,
+          "expected_file_count": 18,
           "paths": [
+            "app/core/audit.py",
             "app/core/customfields.py",
             "app/core/events.py",
             "app/core/hooks.py",
@@ -90,6 +91,7 @@
             "app/core/workflow.py",
             "docs/adr/ADR-004-event-bus.md",
             "tests/core/__init__.py",
+            "tests/core/test_audit_port.py",
             "tests/core/test_customfields_port.py",
             "tests/core/test_events.py",
             "tests/core/test_hooks.py",
@@ -180,7 +182,7 @@
           ]
         },
         "u10_migrations": {
-          "expected_file_count": 25,
+          "expected_file_count": 26,
           "paths": [
             "alembic",
             "alembic.ini",
@@ -188,7 +190,7 @@
           ]
         },
         "u11_operations_e2e": {
-          "expected_file_count": 33,
+          "expected_file_count": 35,
           "paths": [
             "app/cli/__init__.py",
             "app/cli/demo_o2c.py",
@@ -197,6 +199,7 @@
             "app/cli/demo_taiwan.py",
             "app/cli/seed_demo.py",
             "app/cli/manage_reference_data.py",
+            "app/cli/manage_audit.py",
             "app/cli/manage_companies.py",
             "app/cli/manage_plugins.py",
             "app/cli/manage_custom_fields.py",
@@ -217,7 +220,7 @@
           ]
         },
         "u13_governance": {
-          "expected_file_count": 35,
+          "expected_file_count": 36,
           "paths": [
             ".github/workflows",
             ".gitignore",
@@ -238,6 +241,7 @@
             "docs/adr/ADR-017-mrp.md",
             "docs/adr/ADR-018-staging-security-hardening.md",
             "docs/adr/ADR-019-phase4-taiwan-localization.md",
+            "docs/adr/ADR-020-platform-audit.md",
             "docs/adr/PHASE2-platform-architecture-overview.md",
             "docs/adr/PHASE3-suites-architecture-overview.md",
             "docs/adr/README.md",
@@ -264,7 +268,7 @@
   "shards": [
     {
       "id": "a_identity_runtime",
-      "expected_file_count": 89,
+      "expected_file_count": 101,
       "max_cost_usd": 11.75,
       "paths": [
         "app/__init__.py",
@@ -328,7 +332,7 @@
     },
     {
       "id": "d_masterdata_ops_migrations",
-      "expected_file_count": 71,
+      "expected_file_count": 74,
       "max_cost_usd": 11.75,
       "paths": [
         "app/modules/masterdata",
@@ -339,6 +343,7 @@
         "app/cli/demo_suites.py",
         "app/cli/demo_taiwan.py",
         "app/cli/manage_reference_data.py",
+        "app/cli/manage_audit.py",
         "app/cli/manage_companies.py",
         "app/cli/manage_plugins.py",
         "app/cli/manage_custom_fields.py",
@@ -367,7 +372,7 @@
     },
     {
       "id": "e_docs_governance",
-      "expected_file_count": 37,
+      "expected_file_count": 38,
       "max_cost_usd": 11.75,
       "paths": [
         ".github/workflows",
@@ -391,6 +396,7 @@
         "docs/adr/ADR-017-mrp.md",
         "docs/adr/ADR-018-staging-security-hardening.md",
         "docs/adr/ADR-019-phase4-taiwan-localization.md",
+        "docs/adr/ADR-020-platform-audit.md",
         "docs/adr/PHASE2-platform-architecture-overview.md",
         "docs/adr/PHASE3-suites-architecture-overview.md",
         "docs/adr/README.md",

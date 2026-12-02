@@ -764,3 +764,67 @@ async def test_batch_import_stamps_actor_handles_blank_csv_cells_and_rejects_emp
         )
         assert job_bad.status == "FAILED"
         assert "specify a field name" in err_bad[0]["error"]
+
+
+@pytest.mark.asyncio
+async def test_batch_export_audit_log_and_reject_import(
+    db_session: AsyncSession,
+) -> None:
+    """`BatchEntityType.AUDIT_LOG` enforces audit.read, bounds rows, and rejects import."""
+    import app.main as _app_main  # noqa: F401
+    from app.core.exceptions import ActionDeniedError, DomainValidationError
+    from app.core.integration import UnsupportedBatchEntityError
+    from app.platform.audit import service as audit_service
+
+    co_id = await create_company(db_session, "BATCH_AUD_CO")
+    integration_only_actor = ActorContext(
+        user_id=uuid.uuid4(),
+        permission_codes=frozenset({"platform.integration.read", "platform.integration.import"}),
+    )
+    audit_authorized_actor = ActorContext(
+        user_id=uuid.uuid4(),
+        permission_codes=frozenset(
+            {
+                "platform.integration.read",
+                "platform.integration.import",
+                "platform.audit.read",
+            }
+        ),
+    )
+
+    with company_context(co_id), actor_context(integration_only_actor):
+        db_session.add(
+            Customer(
+                company_id=co_id,
+                code="BAUD-01",
+                name="Batch Audit Target",
+                currency_code="TWD",
+            )
+        )
+        await db_session.commit()
+
+        # C-1: integration.read alone MUST fail closed without platform.audit.read
+        with pytest.raises(ActionDeniedError, match="platform.audit.read"):
+            await batch.export_batch_data(
+                db_session, BatchEntityType.AUDIT_LOG, data_format=BatchDataFormat.CSV
+            )
+
+    with company_context(co_id), actor_context(audit_authorized_actor):
+        csv_out, job = await batch.export_batch_data(
+            db_session, BatchEntityType.AUDIT_LOG, data_format=BatchDataFormat.CSV
+        )
+        assert job.status == "COMPLETED"
+        assert job.total_rows >= 1
+        assert "Batch Audit Target" in csv_out
+
+        # C-1 / H-1: batch audit provider enforces bounded max_rows
+        with pytest.raises(DomainValidationError, match="safety bound"):
+            await audit_service.export_audit_logs_for_batch(db_session, co_id, max_rows=1)
+
+        with pytest.raises(UnsupportedBatchEntityError):
+            await batch.import_batch_data(
+                db_session,
+                BatchEntityType.AUDIT_LOG,
+                "entity_type,entity_id\ncustomer,123\n",
+                data_format=BatchDataFormat.CSV,
+            )

@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import events
+from app.core.audit import AuditAction, AuditEventSpec, AuditSource, record_audit_event
 from app.core.authorization import require_current_actor, require_permission
 from app.core.customfields import CustomFieldEntityType, validate_and_normalize_custom_data
 from app.core.exceptions import ConflictError, DomainValidationError, NotFoundError
@@ -978,6 +979,14 @@ async def sync_standard_cost(session: AsyncSession, product_id: uuid.UUID) -> Pr
             f"Product {product_id} has no moving-average cost history to sync to standard_cost"
         )
 
+    old_standard_cost = (
+        await session.execute(
+            select(_PRODUCTS.c.standard_cost)
+            .where(_PRODUCTS.c.id == product_id, _PRODUCTS.c.company_id == company_id)
+            .with_for_update(key_share=True)
+        )
+    ).scalar_one()
+
     await session.execute(
         update(_PRODUCTS)
         .where(_PRODUCTS.c.id == product_id, _PRODUCTS.c.company_id == company_id)
@@ -987,6 +996,18 @@ async def sync_standard_cost(session: AsyncSession, product_id: uuid.UUID) -> Pr
             updated_by=actor.user_id,
         )
     )
+    if old_standard_cost != summary.moving_avg_cost:
+        await record_audit_event(
+            session,
+            AuditEventSpec(
+                entity_type="product",
+                entity_id=str(product_id),
+                action=AuditAction.UPDATE.value,
+                source=AuditSource.SERVICE,
+                before_state={"standard_cost": old_standard_cost},
+                after_state={"standard_cost": summary.moving_avg_cost},
+            ),
+        )
     await session.flush()
     return summary
 

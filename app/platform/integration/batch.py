@@ -23,6 +23,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit import AuditAction, AuditEventSpec, AuditSource, record_audit_event
 from app.core.authorization import require_current_actor, require_permission
 from app.core.customfields import CustomFieldEntityType, validate_and_normalize_custom_data
 from app.core.exceptions import DomainValidationError
@@ -170,6 +171,21 @@ async def export_batch_data(
         updated_by=actor.user_id,
     )
     session.add(job)
+    await session.flush()
+    await record_audit_event(
+        session,
+        AuditEventSpec(
+            entity_type=str(entity_type),
+            entity_id=str(job.id),
+            action=AuditAction.BATCH_EXPORT.value,
+            source=AuditSource.SERVICE,
+            after_state={
+                "format": str(data_format),
+                "include_bom": include_bom,
+                "total_rows": total_rows,
+            },
+        ),
+    )
     await session.commit()
     await session.refresh(job)
     return content, job
