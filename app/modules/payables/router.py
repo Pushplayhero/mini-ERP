@@ -190,7 +190,11 @@ async def allocate_payment(
 ) -> VendorPaymentRead:
     try:
         await service.allocate_payment(
-            session, payment_id, payload.request_ref, payload.allocations
+            session,
+            payment_id,
+            payload.request_ref,
+            payload.allocations,
+            allocation_date=payload.allocation_date,
         )
         await session.commit()
     except IntegrityError as exc:

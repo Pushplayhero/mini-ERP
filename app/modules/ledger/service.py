@@ -44,6 +44,12 @@ from app.core.exceptions import (
     PeriodNotOpenError,
     ReversalNotAllowedError,
 )
+from app.core.fx import (
+    ONE_RATE,
+    convert_to_functional,
+    ensure_active_currency,
+    get_company_functional_currency,
+)
 from app.core.tenancy import require_current_company_id
 from app.core.workflow import (
     WorkflowEntityType,
@@ -67,15 +73,8 @@ from app.modules.ledger.schemas import (
     TrialBalanceLine,
 )
 
-# Phase 1 hard constraint (ADR-005 R1 / master-plan §10.1): "Phase 1 is
-# TWD-only in practice". Rather than looking up each company's
-# `functional_currency_code` (which would require importing
-# `masterdata.models.Company`, crossing the independence boundary for a
-# lookup Week 2 does not otherwise need), the service simply hardcodes the
-# one currency Phase 1 supports and rejects everything else with a clear
-# 422. Revisit when real multi-currency posting lands (likely via a
-# published company-currency snapshot rather than a live cross-module
-# import) — see completion report point 4.
+# Kept for backward reference only; runtime validation resolves each company's
+# actual `companies.functional_currency_code` via `app.core.fx` (ADR-021).
 FUNCTIONAL_CURRENCY = "TWD"
 
 _ACCOUNTS = sa_table(
@@ -120,16 +119,16 @@ async def _commit_or_conflict(session: AsyncSession, *, entity: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _validate_lines(lines: Sequence[JournalLineCreate]) -> None:
+def _validate_lines(
+    lines: Sequence[JournalLineCreate],
+    *,
+    functional_currency: str = FUNCTIONAL_CURRENCY,
+) -> None:
     total_debit = Decimal("0")
     total_credit = Decimal("0")
+    fn_currency = functional_currency.strip().upper()
     for idx, line in enumerate(lines, start=1):
-        if line.currency_code != FUNCTIONAL_CURRENCY:
-            raise DomainValidationError(
-                f"line {idx}: currency_code {line.currency_code!r} is not supported in Phase 1 "
-                f"(only the functional currency {FUNCTIONAL_CURRENCY!r} is accepted — real "
-                "multi-currency conversion is out of scope for Week 2, see ADR-005 R1)"
-            )
+        line_currency = line.currency_code.strip().upper()
         if line.txn_debit < 0 or line.txn_credit < 0 or line.debit < 0 or line.credit < 0:
             raise DomainValidationError(f"line {idx}: amounts must be >= 0")
         if line.txn_debit > 0 and line.txn_credit > 0:
@@ -144,15 +143,38 @@ def _validate_lines(lines: Sequence[JournalLineCreate]) -> None:
             raise DomainValidationError(
                 f"line {idx}: transaction-currency and functional-currency sides must agree"
             )
-        if line.exchange_rate != Decimal("1"):
+        if line.exchange_rate <= 0:
             raise DomainValidationError(
-                f"line {idx}: exchange_rate must be 1 in Phase 1 (TWD-only, see ADR-005 R1)"
+                f"line {idx}: exchange_rate must be > 0 (got {line.exchange_rate})"
             )
-        if line.debit != line.txn_debit or line.credit != line.txn_credit:
-            raise DomainValidationError(
-                f"line {idx}: txn amounts must equal functional amounts when currency_code is "
-                "the functional currency (no conversion logic in Phase 1)"
+        if line_currency == fn_currency:
+            if line.exchange_rate != ONE_RATE:
+                raise DomainValidationError(
+                    f"line {idx}: exchange_rate must be 1 when currency_code equals functional "
+                    f"currency {fn_currency!r} (got {line.exchange_rate})"
+                )
+            if line.debit != line.txn_debit or line.credit != line.txn_credit:
+                raise DomainValidationError(
+                    f"line {idx}: txn amounts must equal functional amounts when currency_code is "
+                    f"the functional currency {fn_currency!r}"
+                )
+        else:
+            expected_debit = (
+                convert_to_functional(line.txn_debit, line.exchange_rate)
+                if line.txn_debit > 0
+                else Decimal("0")
             )
+            expected_credit = (
+                convert_to_functional(line.txn_credit, line.exchange_rate)
+                if line.txn_credit > 0
+                else Decimal("0")
+            )
+            if line.debit != expected_debit or line.credit != expected_credit:
+                raise DomainValidationError(
+                    f"line {idx}: functional amounts (debit={line.debit}, credit={line.credit}) "
+                    f"do not match txn * exchange_rate ({line.exchange_rate}) -> "
+                    f"(debit={expected_debit}, credit={expected_credit}) for {line_currency}"
+                )
         total_debit += line.debit
         total_credit += line.credit
 
@@ -405,8 +427,12 @@ async def post_journal_entry(session: AsyncSession, data: JournalEntryCreate) ->
     are unchanged for both callers.
     """
     company_id = require_current_company_id()
+    functional_currency = await get_company_functional_currency(session, company_id)
+    for currency_code in {line.currency_code for line in data.lines}:
+        if currency_code != functional_currency:
+            await ensure_active_currency(session, currency_code)
 
-    _validate_lines(data.lines)
+    _validate_lines(data.lines, functional_currency=functional_currency)
     account_ids = {line.account_id for line in data.lines}
     await _ensure_accounts_belong_to_company(session, company_id, account_ids)
     if data.source_type is None:

@@ -45,6 +45,9 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean as SQLBoolean,
+)
+from sqlalchemy import (
     CheckConstraint,
     Date,
     DateTime,
@@ -224,3 +227,147 @@ class JournalLine(Base, TenantScopedMixin):
     )
 
     entry: Mapped[JournalEntry] = relationship(back_populates="lines")
+
+
+# ---------------------------------------------------------------------------
+# Period-end FX Revaluation (ADR-021 / Phase 5B)
+# ---------------------------------------------------------------------------
+
+
+class FxRevaluationStatus(str, enum.Enum):
+    POSTED = "POSTED"
+
+
+class FxRevaluationSourceSubledger(str, enum.Enum):
+    AR_INVOICE = "ar_invoice"
+    AR_PAYMENT = "ar_payment"
+    AP_BILL = "ap_bill"
+    AP_PAYMENT = "ap_payment"
+
+
+class FxRevaluationRun(Base, TenantScopedMixin):
+    """Immutable record of a posted period-end foreign-currency revaluation run."""
+
+    __tablename__ = "fx_revaluation_runs"
+    __table_args__ = (
+        UniqueConstraint("company_id", "run_no", name="uq_fx_revaluation_runs_company_run_no"),
+        UniqueConstraint("company_id", "period_id", name="uq_fx_revaluation_runs_company_period"),
+        CheckConstraint("status IN ('POSTED')", name="ck_fx_revaluation_runs_status"),
+        CheckConstraint(
+            "total_unrealized_gain >= 0 AND total_unrealized_loss >= 0",
+            name="ck_fx_revaluation_runs_totals_nonneg",
+        ),
+        CheckConstraint(
+            "net_unrealized_gain_loss = total_unrealized_gain - total_unrealized_loss",
+            name="ck_fx_revaluation_runs_net_identity",
+        ),
+        CheckConstraint(
+            "auto_reverse = (reversal_journal_entry_id IS NOT NULL AND reversal_date IS NOT NULL)",
+            name="ck_fx_revaluation_runs_auto_reverse_consistency",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    run_no: Mapped[str] = mapped_column(String(32), nullable=False)
+    period_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("accounting_periods.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    as_of_date: Mapped[date] = mapped_column(Date, nullable=False)
+    functional_currency_code: Mapped[str] = mapped_column(
+        String(3), ForeignKey("currencies.code", ondelete="RESTRICT"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=FxRevaluationStatus.POSTED.value
+    )
+    auto_reverse: Mapped[bool] = mapped_column(SQLBoolean, nullable=False, server_default="true")
+    journal_entry_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("journal_entries.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    reversal_journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("journal_entries.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    reversal_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    total_unrealized_gain: Mapped[Decimal] = mapped_column(
+        AMOUNT, nullable=False, server_default="0"
+    )
+    total_unrealized_loss: Mapped[Decimal] = mapped_column(
+        AMOUNT, nullable=False, server_default="0"
+    )
+    net_unrealized_gain_loss: Mapped[Decimal] = mapped_column(
+        AMOUNT, nullable=False, server_default="0"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+
+    lines: Mapped[list[FxRevaluationLine]] = relationship(
+        back_populates="run",
+        order_by="FxRevaluationLine.line_no",
+        cascade="all, delete-orphan",
+    )
+
+
+class FxRevaluationLine(Base, TenantScopedMixin):
+    """Per-document snapshot of unrealized FX gain/loss for a revaluation run."""
+
+    __tablename__ = "fx_revaluation_lines"
+    __table_args__ = (
+        UniqueConstraint("run_id", "line_no", name="uq_fx_revaluation_lines_run_line_no"),
+        CheckConstraint(
+            "source_subledger IN ('ar_invoice', 'ar_payment', 'ap_bill', 'ap_payment')",
+            name="ck_fx_revaluation_lines_source_subledger",
+        ),
+        CheckConstraint(
+            "control_account_code IN ('1100', '2000')",
+            name="ck_fx_revaluation_lines_control_account",
+        ),
+        CheckConstraint(
+            "open_txn_amount > 0 AND closing_rate > 0",
+            name="ck_fx_revaluation_lines_positive_inputs",
+        ),
+        CheckConstraint(
+            "(source_subledger IN ('ar_invoice', 'ap_payment') "
+            " AND unrealized_gain_loss = revalued_functional_amount - book_functional_amount) "
+            "OR (source_subledger IN ('ar_payment', 'ap_bill') "
+            " AND unrealized_gain_loss = book_functional_amount - revalued_functional_amount)",
+            name="ck_fx_revaluation_lines_gain_loss_sign",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("fx_revaluation_runs.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_subledger: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_document_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    source_document_no: Mapped[str] = mapped_column(String(32), nullable=False)
+    partner_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    control_account_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    currency_code: Mapped[str] = mapped_column(
+        String(3), ForeignKey("currencies.code", ondelete="RESTRICT"), nullable=False
+    )
+    open_txn_amount: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False)
+    book_functional_amount: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False)
+    closing_rate: Mapped[Decimal] = mapped_column(RATE, nullable=False)
+    closing_rate_date: Mapped[date] = mapped_column(Date, nullable=False)
+    revalued_functional_amount: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False)
+    unrealized_gain_loss: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    run: Mapped[FxRevaluationRun] = relationship(back_populates="lines")

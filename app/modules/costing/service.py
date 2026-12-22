@@ -267,7 +267,12 @@ async def handle_goods_received(session: AsyncSession, payload: BaseModel) -> No
         product_id = uuid.UUID(str(line["product_id"]))
         qty = Decimal(str(line["qty"]))
         unit_cost = Decimal(str(line["unit_cost"]))
-        line_val = _round_half_even_6dp(qty * unit_cost)
+        raw_line_cost = line.get("line_cost")
+        line_val = (
+            _round_half_even_6dp(Decimal(str(raw_line_cost)))
+            if raw_line_cost is not None
+            else _round_half_even_6dp(qty * unit_cost)
+        )
         prev_qty, prev_val = agg.get(product_id, (_ZERO, _ZERO))
         agg[product_id] = (prev_qty + qty, prev_val + line_val)
 
@@ -405,7 +410,12 @@ async def handle_goods_shipped(session: AsyncSession, payload: BaseModel) -> Non
         product_id = uuid.UUID(str(line["product_id"]))
         qty = Decimal(str(line["qty"]))
         unit_cost = Decimal(str(line["unit_cost"]))
-        line_val = _round_half_even_6dp(qty * unit_cost)
+        raw_line_cost = line.get("line_cost")
+        line_val = (
+            _round_half_even_6dp(Decimal(str(raw_line_cost)))
+            if raw_line_cost is not None
+            else _round_half_even_6dp(qty * unit_cost)
+        )
         prev_qty, prev_val = agg.get(product_id, (_ZERO, _ZERO))
         agg[product_id] = (prev_qty + qty, prev_val + line_val)
 

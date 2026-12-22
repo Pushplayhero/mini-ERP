@@ -24,10 +24,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.modules.receivables.models import InvoiceStatus, PaymentStatus
 
 _MONEY_QUANTUM = Decimal("0.000001")  # NUMERIC(20, 6)
+_RATE_QUANTUM = Decimal("0.0000000001")  # NUMERIC(20, 10)
 
 
 def _round_half_even_6dp(value: Decimal) -> Decimal:
     return value.quantize(_MONEY_QUANTUM, rounding=ROUND_HALF_EVEN)
+
+
+def _round_half_even_10dp(value: Decimal) -> Decimal:
+    return value.quantize(_RATE_QUANTUM, rounding=ROUND_HALF_EVEN)
 
 
 # ---------------------------------------------------------------------------
@@ -41,7 +46,19 @@ class InvoiceCreate(BaseModel):
     # customer.payment_terms_days` respectively (ADR-008 Decision 1).
     invoice_date: date | None = None
     due_date: date | None = None
+    exchange_rate: Decimal | None = Field(default=None, gt=0)
+    rate_date: date | None = None
     custom_data: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("exchange_rate")
+    @classmethod
+    def _round_exchange_rate(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        rounded = _round_half_even_10dp(value)
+        if rounded <= 0:
+            raise ValueError("exchange_rate must be > 0 after rounding to 10 decimal places")
+        return rounded
 
 
 class InvoiceRead(BaseModel):
@@ -59,6 +76,10 @@ class InvoiceRead(BaseModel):
     due_date: date
     total: Decimal
     settled_amount: Decimal
+    exchange_rate: Decimal
+    rate_date: date
+    functional_total: Decimal
+    functional_settled_amount: Decimal
     snapshot_customer_code: str
     snapshot_customer_name: str
     voided_at: datetime | None
@@ -94,6 +115,9 @@ class PaymentCreate(BaseModel):
     amount: Decimal = Field(gt=0)
     # Omit to default to now() (ADR-008 Decision 2).
     received_at: datetime | None = None
+    exchange_rate: Decimal | None = Field(default=None, gt=0)
+    rate_date: date | None = None
+    allocation_date: date | None = None
     # Optional inline allocation at creation time — same underlying
     # `service.allocate_payment` core as the later /allocations endpoint;
     # inherits this payment's `external_ref` as its own request_ref.
@@ -106,6 +130,16 @@ class PaymentCreate(BaseModel):
         rounded = _round_half_even_6dp(value)
         if rounded <= 0:
             raise ValueError("amount must be > 0 after rounding to 6 decimal places")
+        return rounded
+
+    @field_validator("exchange_rate")
+    @classmethod
+    def _round_exchange_rate(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        rounded = _round_half_even_10dp(value)
+        if rounded <= 0:
+            raise ValueError("exchange_rate must be > 0 after rounding to 10 decimal places")
         return rounded
 
 
@@ -121,6 +155,10 @@ class PaymentRead(BaseModel):
     currency_code: str
     amount: Decimal
     allocated_amount: Decimal
+    exchange_rate: Decimal
+    rate_date: date
+    functional_amount: Decimal
+    functional_allocated_amount: Decimal
     received_at: datetime
     voided_at: datetime | None
     custom_data: dict[str, Any]
@@ -138,6 +176,7 @@ class AllocationRequest(BaseModel):
     """
 
     request_ref: str = Field(min_length=1, max_length=128)
+    allocation_date: date | None = None
     allocations: list[PaymentAllocationIn] = Field(min_length=1)
 
 
@@ -149,6 +188,10 @@ class PaymentAllocationRead(BaseModel):
     invoice_id: uuid.UUID
     command_id: uuid.UUID
     amount: Decimal
+    allocation_date: date
+    invoice_functional_amount: Decimal
+    payment_functional_amount: Decimal
+    realized_fx_gain_loss: Decimal
     created_at: datetime
 
 
@@ -176,6 +219,9 @@ class ARAgingRow(BaseModel):
     days_90_plus: Decimal
     unapplied_credits: Decimal
     net_total: Decimal
+    functional_currency_code: str
+    txn_currency_code: str
+    txn_net_total: Decimal
 
 
 # ---------------------------------------------------------------------------

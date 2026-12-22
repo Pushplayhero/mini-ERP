@@ -31,6 +31,7 @@ from app.modules.ledger.models import PeriodStatus
 # rounded* lines) then falls out for free, since `_validate_lines` sums
 # these already-quantized values.
 _MONEY_QUANTUM = Decimal("0.000001")  # NUMERIC(20, 6)
+_RATE_QUANTUM = Decimal("0.0000000001")  # NUMERIC(20, 10)
 
 # ---------------------------------------------------------------------------
 # Accounting periods
@@ -68,17 +69,23 @@ class JournalLineCreate(BaseModel):
     txn_credit: Decimal = Decimal("0")
     debit: Decimal = Decimal("0")
     credit: Decimal = Decimal("0")
-    # Phase 1 is TWD-only in practice (ADR-005 R1); the service layer
-    # rejects any line whose currency_code is not the company's functional
-    # currency rather than performing real conversion, so exchange_rate
-    # defaults to 1 and is validated to equal 1 for any accepted line.
     exchange_rate: Decimal = Decimal("1")
     rate_date: date | None = None
+
+    @field_validator("currency_code")
+    @classmethod
+    def _normalize_currency_code(cls, value: str) -> str:
+        return value.strip().upper()
 
     @field_validator("txn_debit", "txn_credit", "debit", "credit")
     @classmethod
     def _round_half_even_to_6dp(cls, value: Decimal) -> Decimal:
         return value.quantize(_MONEY_QUANTUM, rounding=ROUND_HALF_EVEN)
+
+    @field_validator("exchange_rate")
+    @classmethod
+    def _round_rate_to_10dp(cls, value: Decimal) -> Decimal:
+        return value.quantize(_RATE_QUANTUM, rounding=ROUND_HALF_EVEN)
 
 
 class JournalLineRead(BaseModel):
@@ -207,3 +214,73 @@ class GeneralLedgerLineRow(BaseModel):
     debit: Decimal
     credit: Decimal
     custom_data: dict[str, Any]
+
+
+# ---------------------------------------------------------------------------
+# Period-end FX Revaluation (ADR-021 / Phase 5B)
+# ---------------------------------------------------------------------------
+
+
+class FxRevaluationPreviewRequest(BaseModel):
+    period_id: uuid.UUID
+    as_of_date: date | None = None
+
+
+class FxRevaluationRunCreate(BaseModel):
+    period_id: uuid.UUID
+    as_of_date: date | None = None
+    auto_reverse: bool = True
+
+
+class FxRevaluationLineRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    line_no: int
+    source_subledger: str
+    source_document_id: uuid.UUID
+    source_document_no: str
+    partner_id: uuid.UUID
+    control_account_code: str
+    currency_code: str
+    open_txn_amount: Decimal
+    book_functional_amount: Decimal
+    closing_rate: Decimal
+    closing_rate_date: date
+    revalued_functional_amount: Decimal
+    unrealized_gain_loss: Decimal
+
+
+class FxRevaluationPreviewRead(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    period_id: uuid.UUID
+    as_of_date: date
+    functional_currency_code: str
+    total_unrealized_gain: Decimal
+    total_unrealized_loss: Decimal
+    net_unrealized_gain_loss: Decimal
+    ar_net_adjustment: Decimal
+    ap_net_adjustment: Decimal
+    lines: list[FxRevaluationLineRead]
+
+
+class FxRevaluationRunRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    company_id: uuid.UUID
+    run_no: str
+    period_id: uuid.UUID
+    as_of_date: date
+    functional_currency_code: str
+    status: str
+    auto_reverse: bool
+    journal_entry_id: uuid.UUID
+    reversal_journal_entry_id: uuid.UUID | None
+    reversal_date: date | None
+    total_unrealized_gain: Decimal
+    total_unrealized_loss: Decimal
+    net_unrealized_gain_loss: Decimal
+    created_at: datetime
+    created_by: uuid.UUID | None
+    lines: list[FxRevaluationLineRead]

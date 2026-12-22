@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
+from datetime import date
 from decimal import Decimal
 
+from sqlalchemy import column as sa_column
 from sqlalchemy import select, text
+from sqlalchemy import table as sa_table
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +31,7 @@ from app.core.exceptions import (
     NotFoundError,
     TenancyContextError,
 )
+from app.core.fx import ensure_active_currency, resolve_exchange_rate
 from app.core.tenancy import require_current_company_id
 from app.modules.masterdata.models import (
     Account,
@@ -50,6 +54,7 @@ from app.modules.masterdata.schemas import (
     CustomerCreate,
     CustomerUpdate,
     ExchangeRateCreate,
+    ExchangeRateResolveRead,
     PartnerSnapshot,
     ProductCreate,
     ProductUpdate,
@@ -58,6 +63,57 @@ from app.modules.masterdata.schemas import (
     UomConversionCreate,
     UomCreate,
 )
+
+_SALES_ORDERS_REF = sa_table(
+    "sales_orders", sa_column("id"), sa_column("company_id"), sa_column("customer_id")
+)
+_INVOICES_REF = sa_table(
+    "invoices", sa_column("id"), sa_column("company_id"), sa_column("customer_id")
+)
+_PAYMENTS_REF = sa_table(
+    "payments", sa_column("id"), sa_column("company_id"), sa_column("customer_id")
+)
+_PURCHASE_ORDERS_REF = sa_table(
+    "purchase_orders", sa_column("id"), sa_column("company_id"), sa_column("supplier_id")
+)
+_VENDOR_BILLS_REF = sa_table(
+    "vendor_bills", sa_column("id"), sa_column("company_id"), sa_column("supplier_id")
+)
+_VENDOR_PAYMENTS_REF = sa_table(
+    "vendor_payments", sa_column("id"), sa_column("company_id"), sa_column("supplier_id")
+)
+
+
+async def _customer_has_transactions(
+    session: AsyncSession, company_id: uuid.UUID, customer_id: uuid.UUID
+) -> bool:
+    for tbl in (_SALES_ORDERS_REF, _INVOICES_REF, _PAYMENTS_REF):
+        hit = (
+            await session.execute(
+                select(tbl.c.id)
+                .where(tbl.c.company_id == company_id, tbl.c.customer_id == customer_id)
+                .limit(1)
+            )
+        ).first()
+        if hit is not None:
+            return True
+    return False
+
+
+async def _supplier_has_transactions(
+    session: AsyncSession, company_id: uuid.UUID, supplier_id: uuid.UUID
+) -> bool:
+    for tbl in (_PURCHASE_ORDERS_REF, _VENDOR_BILLS_REF, _VENDOR_PAYMENTS_REF):
+        hit = (
+            await session.execute(
+                select(tbl.c.id)
+                .where(tbl.c.company_id == company_id, tbl.c.supplier_id == supplier_id)
+                .limit(1)
+            )
+        ).first()
+        if hit is not None:
+            return True
+    return False
 
 
 async def _commit_or_conflict(session: AsyncSession, *, entity: str) -> None:
@@ -86,6 +142,7 @@ async def _commit_or_conflict(session: AsyncSession, *, entity: str) -> None:
 
 async def create_company(session: AsyncSession, data: CompanyCreate) -> Company:
     require_permission("masterdata.company.create")
+    await ensure_active_currency(session, data.functional_currency_code)
     company = Company(**data.model_dump())
     session.add(company)
     await _commit_or_conflict(session, entity="Company")
@@ -168,6 +225,7 @@ async def get_company(session: AsyncSession, company_id: uuid.UUID) -> Company:
 async def create_customer(session: AsyncSession, data: CustomerCreate) -> Customer:
     require_permission("masterdata.customer.create")
     company_id = require_current_company_id()
+    await ensure_active_currency(session, data.currency_code)
     normalized_custom_data = await validate_and_normalize_custom_data(
         session,
         entity_type=CustomFieldEntityType.CUSTOMER,
@@ -228,8 +286,23 @@ async def update_customer(
     session: AsyncSession, customer_id: uuid.UUID, data: CustomerUpdate
 ) -> Customer:
     require_permission("masterdata.customer.update")
-    customer = await load_customer_unchecked(session, customer_id)
+    company_id = require_current_company_id()
+    customer = (
+        await session.execute(select(Customer).where(Customer.id == customer_id).with_for_update())
+    ).scalar_one_or_none()
+    if customer is None:
+        raise NotFoundError("Customer", customer_id)
     updates = data.model_dump(exclude_unset=True)
+    if "currency_code" in updates and updates["currency_code"] is not None:
+        new_currency = await ensure_active_currency(session, updates["currency_code"])
+        if new_currency != customer.currency_code and await _customer_has_transactions(
+            session, company_id, customer.id
+        ):
+            raise ConflictError(
+                f"Cannot change currency_code of Customer {customer_id} from "
+                f"{customer.currency_code!r} to {new_currency!r}: customer already has transactions"
+            )
+        updates["currency_code"] = new_currency
     if "custom_data" in updates:
         if updates["custom_data"] is not None:
             updates["custom_data"] = await validate_and_normalize_custom_data(
@@ -263,6 +336,7 @@ async def delete_customer(session: AsyncSession, customer_id: uuid.UUID) -> None
 async def create_supplier(session: AsyncSession, data: SupplierCreate) -> Supplier:
     require_permission("masterdata.supplier.create")
     company_id = require_current_company_id()
+    await ensure_active_currency(session, data.currency_code)
     normalized_custom_data = await validate_and_normalize_custom_data(
         session,
         entity_type=CustomFieldEntityType.SUPPLIER,
@@ -301,8 +375,23 @@ async def update_supplier(
     session: AsyncSession, supplier_id: uuid.UUID, data: SupplierUpdate
 ) -> Supplier:
     require_permission("masterdata.supplier.update")
-    supplier = await load_supplier_unchecked(session, supplier_id)
+    company_id = require_current_company_id()
+    supplier = (
+        await session.execute(select(Supplier).where(Supplier.id == supplier_id).with_for_update())
+    ).scalar_one_or_none()
+    if supplier is None:
+        raise NotFoundError("Supplier", supplier_id)
     updates = data.model_dump(exclude_unset=True)
+    if "currency_code" in updates and updates["currency_code"] is not None:
+        new_currency = await ensure_active_currency(session, updates["currency_code"])
+        if new_currency != supplier.currency_code and await _supplier_has_transactions(
+            session, company_id, supplier.id
+        ):
+            raise ConflictError(
+                f"Cannot change currency_code of Supplier {supplier_id} from "
+                f"{supplier.currency_code!r} to {new_currency!r}: supplier already has transactions"
+            )
+        updates["currency_code"] = new_currency
     if "custom_data" in updates:
         if updates["custom_data"] is not None:
             updates["custom_data"] = await validate_and_normalize_custom_data(
@@ -529,6 +618,13 @@ async def list_currencies(session: AsyncSession) -> Sequence[Currency]:
 
 async def create_exchange_rate(session: AsyncSession, data: ExchangeRateCreate) -> ExchangeRate:
     require_permission("masterdata.exchange_rate.create")
+    if data.from_currency_code == data.to_currency_code:
+        raise DomainValidationError(
+            f"ExchangeRate from_currency_code and to_currency_code must differ "
+            f"(got {data.from_currency_code!r})"
+        )
+    await ensure_active_currency(session, data.from_currency_code)
+    await ensure_active_currency(session, data.to_currency_code)
     rate = ExchangeRate(**data.model_dump())
     session.add(rate)
     await _commit_or_conflict(session, entity="ExchangeRate")
@@ -540,6 +636,28 @@ async def list_exchange_rates(session: AsyncSession) -> Sequence[ExchangeRate]:
     require_permission("masterdata.exchange_rate.read")
     result = await session.execute(select(ExchangeRate).order_by(ExchangeRate.rate_date.desc()))
     return result.scalars().all()
+
+
+async def resolve_exchange_rate_read(
+    session: AsyncSession,
+    *,
+    from_currency: str,
+    to_currency: str,
+    as_of_date: date,
+) -> ExchangeRateResolveRead:
+    require_permission("masterdata.exchange_rate.read")
+    resolved = await resolve_exchange_rate(
+        session,
+        from_currency=from_currency,
+        to_currency=to_currency,
+        as_of_date=as_of_date,
+    )
+    return ExchangeRateResolveRead(
+        from_currency_code=resolved.from_currency_code,
+        to_currency_code=resolved.to_currency_code,
+        rate=resolved.rate,
+        rate_date=resolved.rate_date,
+    )
 
 
 # ---------------------------------------------------------------------------

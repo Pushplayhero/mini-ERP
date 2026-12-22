@@ -79,28 +79,42 @@ async def _rebuild_company(
             bills = {b.id: b for b in locked_bills.scalars().all()}
 
             bill_totals_result = await session.execute(
-                select(VendorPaymentAllocation.bill_id, func.sum(VendorPaymentAllocation.amount))
+                select(
+                    VendorPaymentAllocation.bill_id,
+                    func.sum(VendorPaymentAllocation.amount),
+                    func.sum(VendorPaymentAllocation.bill_functional_amount),
+                )
                 .where(VendorPaymentAllocation.company_id == company_id)
                 .group_by(VendorPaymentAllocation.bill_id)
             )
-            bill_totals: dict[uuid.UUID, Decimal] = {
-                row[0]: row[1] for row in bill_totals_result.all()
+            bill_totals: dict[uuid.UUID, tuple[Decimal, Decimal]] = {
+                row[0]: (row[1], row[2]) for row in bill_totals_result.all()
             }
 
             payment_totals_result = await session.execute(
-                select(VendorPaymentAllocation.payment_id, func.sum(VendorPaymentAllocation.amount))
+                select(
+                    VendorPaymentAllocation.payment_id,
+                    func.sum(VendorPaymentAllocation.amount),
+                    func.sum(VendorPaymentAllocation.payment_functional_amount),
+                )
                 .where(VendorPaymentAllocation.company_id == company_id)
                 .group_by(VendorPaymentAllocation.payment_id)
             )
-            payment_totals: dict[uuid.UUID, Decimal] = {
-                row[0]: row[1] for row in payment_totals_result.all()
+            payment_totals: dict[uuid.UUID, tuple[Decimal, Decimal]] = {
+                row[0]: (row[1], row[2]) for row in payment_totals_result.all()
             }
 
             bills_updated = 0
             for bill_id, bill in bills.items():
-                settled = bill_totals.get(bill_id, Decimal("0"))
+                settled, fn_settled = bill_totals.get(bill_id, (Decimal("0"), Decimal("0")))
+                changed = False
                 if bill.settled_amount != settled:
                     bill.settled_amount = settled
+                    changed = True
+                if bill.functional_settled_amount != fn_settled:
+                    bill.functional_settled_amount = fn_settled
+                    changed = True
+                if changed:
                     bills_updated += 1
                 if bill.status != VendorBillStatus.VOIDED:
                     if settled >= bill.total:
@@ -112,9 +126,17 @@ async def _rebuild_company(
 
             payments_updated = 0
             for payment_id, payment in payments.items():
-                allocated = payment_totals.get(payment_id, Decimal("0"))
+                allocated, fn_allocated = payment_totals.get(
+                    payment_id, (Decimal("0"), Decimal("0"))
+                )
+                changed = False
                 if payment.allocated_amount != allocated:
                     payment.allocated_amount = allocated
+                    changed = True
+                if payment.functional_allocated_amount != fn_allocated:
+                    payment.functional_allocated_amount = fn_allocated
+                    changed = True
+                if changed:
                     payments_updated += 1
 
             await session.commit()

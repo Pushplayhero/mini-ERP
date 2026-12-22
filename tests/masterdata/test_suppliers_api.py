@@ -95,10 +95,18 @@ async def test_supplier_rejects_non_twd_currency_and_out_of_bounds_terms(
 
     bad_ccy = await client.post(
         "/api/v1/suppliers",
-        json={"code": "SUP-USD", "name": "US Supplier", "currency_code": "USD"},
+        json={"code": "SUP-ZZZ", "name": "Unknown Currency Supplier", "currency_code": "ZZZ"},
         headers=headers,
     )
     assert bad_ccy.status_code == 422
+
+    ok_usd = await client.post(
+        "/api/v1/suppliers",
+        json={"code": "SUP-USD", "name": "US Supplier", "currency_code": "USD"},
+        headers=headers,
+    )
+    assert ok_usd.status_code == 201
+    assert ok_usd.json()["currency_code"] == "USD"
 
     bad_terms_low = await client.post(
         "/api/v1/suppliers",
@@ -140,7 +148,7 @@ async def test_supplier_rejects_non_twd_currency_and_out_of_bounds_terms(
 
     bad_patch_ccy = await client.patch(
         f"/api/v1/suppliers/{ok_zero.json()['id']}",
-        json={"currency_code": "USD"},
+        json={"currency_code": "ZZZ"},
         headers=headers,
     )
     assert bad_patch_ccy.status_code == 422

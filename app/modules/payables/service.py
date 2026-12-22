@@ -28,6 +28,15 @@ from app.core import events
 from app.core.authorization import require_permission
 from app.core.customfields import CustomFieldEntityType, validate_and_normalize_custom_data
 from app.core.exceptions import ConflictError, DomainValidationError, NotFoundError
+from app.core.fx import (
+    ONE_RATE,
+    allocate_functional_amount,
+    company_functional_currency_subquery,
+    convert_to_functional,
+    get_company_functional_currency,
+    resolve_exchange_rate,
+    round_half_even_6dp,
+)
 from app.core.tenancy import require_current_company_id
 from app.core.workflow import (
     WorkflowEntityType,
@@ -37,6 +46,7 @@ from app.core.workflow import (
 from app.modules.payables.events import (
     PAYABLES_BILL_ISSUED_EVENT_TYPE,
     PAYABLES_BILL_VOIDED_EVENT_TYPE,
+    PAYABLES_FX_REALIZED_POSTED_EVENT_TYPE,
     PAYABLES_PAYMENT_ISSUED_EVENT_TYPE,
     PAYABLES_PAYMENT_VOIDED_EVENT_TYPE,
 )
@@ -58,7 +68,6 @@ from app.modules.payables.schemas import (
     VendorPaymentCreate,
 )
 
-_PHASE_1_CURRENCY = "TWD"
 _ZERO = Decimal("0.000000")
 
 _PURCHASE_ORDERS = sa_table(
@@ -71,6 +80,7 @@ _PURCHASE_ORDERS = sa_table(
     sa_column("currency_code"),
     sa_column("total", AMOUNT),
     sa_column("received_at"),
+    sa_column("received_functional_total", AMOUNT),
     sa_column("snapshot_supplier_code"),
     sa_column("snapshot_supplier_name"),
 )
@@ -103,6 +113,7 @@ async def _fetch_purchase_order(
             _PURCHASE_ORDERS.c.currency_code,
             _PURCHASE_ORDERS.c.total,
             _PURCHASE_ORDERS.c.received_at,
+            _PURCHASE_ORDERS.c.received_functional_total,
             _PURCHASE_ORDERS.c.snapshot_supplier_code,
             _PURCHASE_ORDERS.c.snapshot_supplier_name,
         ).where(_PURCHASE_ORDERS.c.id == order_id, _PURCHASE_ORDERS.c.company_id == company_id)
@@ -212,17 +223,11 @@ async def create_bill(session: AsyncSession, data: VendorBillCreate) -> VendorBi
         raise DomainValidationError(
             f"PurchaseOrder {data.order_id} has non-positive total {order.total}; cannot bill"
         )
-    if order.currency_code != _PHASE_1_CURRENCY:
-        raise DomainValidationError(
-            f"PurchaseOrder {data.order_id} is denominated in {order.currency_code!r}, "
-            f"not {_PHASE_1_CURRENCY!r} — payables is TWD-only (ADR-015)"
-        )
-
     supplier = await _fetch_supplier(session, company_id, order.supplier_id)
-    if supplier.currency_code != _PHASE_1_CURRENCY:
+    if order.currency_code != supplier.currency_code:
         raise DomainValidationError(
-            f"Supplier {order.supplier_id} is denominated in {supplier.currency_code!r}, "
-            f"not {_PHASE_1_CURRENCY!r} — payables is TWD-only (ADR-015)"
+            f"PurchaseOrder {data.order_id} currency ({order.currency_code!r}) does not match "
+            f"supplier {order.supplier_id} currency ({supplier.currency_code!r})"
         )
 
     order_received_at: datetime = order.received_at
@@ -233,6 +238,27 @@ async def create_bill(session: AsyncSession, data: VendorBillCreate) -> VendorBi
         else (bill_date + timedelta(days=supplier.payment_terms_days))
     )
     _validate_bill_dates(order_received_at, bill_date, due_date)
+
+    fn_currency = await get_company_functional_currency(session, company_id)
+    resolved_fx = await resolve_exchange_rate(
+        session,
+        from_currency=order.currency_code,
+        to_currency=fn_currency,
+        as_of_date=data.rate_date or bill_date,
+        explicit_rate=data.exchange_rate,
+        explicit_rate_date=data.rate_date,
+    )
+    eff_rate = ONE_RATE if order.currency_code == fn_currency else resolved_fx.rate
+    functional_total = (
+        round_half_even_6dp(order.total)
+        if order.currency_code == fn_currency
+        else convert_to_functional(order.total, eff_rate)
+    )
+    receipt_functional_total = (
+        round_half_even_6dp(Decimal(str(order.received_functional_total)))
+        if order.received_functional_total is not None
+        else functional_total
+    )
 
     normalized_custom_data = await validate_and_normalize_custom_data(
         session,
@@ -255,6 +281,11 @@ async def create_bill(session: AsyncSession, data: VendorBillCreate) -> VendorBi
         due_date=due_date,
         total=order.total,
         settled_amount=_ZERO,
+        exchange_rate=eff_rate,
+        rate_date=resolved_fx.rate_date,
+        functional_total=functional_total,
+        receipt_functional_total=receipt_functional_total,
+        functional_settled_amount=_ZERO,
         snapshot_supplier_code=order.snapshot_supplier_code,
         snapshot_supplier_name=order.snapshot_supplier_name,
         custom_data=normalized_custom_data,
@@ -274,6 +305,11 @@ async def create_bill(session: AsyncSession, data: VendorBillCreate) -> VendorBi
             "order_id": order.id,
             "supplier_id": order.supplier_id,
             "total": order.total,
+            "currency_code": bill.currency_code,
+            "exchange_rate": eff_rate,
+            "rate_date": resolved_fx.rate_date,
+            "functional_total": functional_total,
+            "receipt_functional_total": receipt_functional_total,
         },
     )
     await session.flush()
@@ -321,7 +357,7 @@ async def void_bill(session: AsyncSession, bill_id: uuid.UUID) -> VendorBill:
         entity_type=WorkflowEntityType.VENDOR_BILL,
         entity_id=bill.id,
         transition=WorkflowTransition.VOID,
-        amount=bill.total,
+        amount=bill.functional_total,
     )
 
     company_id = require_current_company_id()
@@ -337,6 +373,11 @@ async def void_bill(session: AsyncSession, bill_id: uuid.UUID) -> VendorBill:
             "event_date": bill.voided_at.date(),
             "bill_no": bill.bill_no,
             "total": bill.total,
+            "currency_code": bill.currency_code,
+            "exchange_rate": bill.exchange_rate,
+            "rate_date": bill.rate_date,
+            "functional_total": bill.functional_total,
+            "receipt_functional_total": bill.receipt_functional_total,
         },
     )
     await session.flush()
@@ -353,11 +394,6 @@ async def create_payment(session: AsyncSession, data: VendorPaymentCreate) -> Ve
     require_permission("payables.payment.create")
     company_id = require_current_company_id()
     supplier = await _fetch_supplier(session, company_id, data.supplier_id)
-    if supplier.currency_code != _PHASE_1_CURRENCY:
-        raise DomainValidationError(
-            f"Supplier {data.supplier_id} is denominated in {supplier.currency_code!r}, "
-            f"not {_PHASE_1_CURRENCY!r} — payables is TWD-only (ADR-015)"
-        )
 
     normalized_custom_data = await validate_and_normalize_custom_data(
         session,
@@ -367,6 +403,21 @@ async def create_payment(session: AsyncSession, data: VendorPaymentCreate) -> Ve
     )
 
     paid_at = data.paid_at or datetime.now(timezone.utc)  # noqa: UP017
+    fn_currency = await get_company_functional_currency(session, company_id)
+    resolved_fx = await resolve_exchange_rate(
+        session,
+        from_currency=supplier.currency_code,
+        to_currency=fn_currency,
+        as_of_date=data.rate_date or paid_at.date(),
+        explicit_rate=data.exchange_rate,
+        explicit_rate_date=data.rate_date,
+    )
+    eff_rate = ONE_RATE if supplier.currency_code == fn_currency else resolved_fx.rate
+    functional_amount = (
+        round_half_even_6dp(data.amount)
+        if supplier.currency_code == fn_currency
+        else convert_to_functional(data.amount, eff_rate)
+    )
     payment_no = await _allocate_doc_no(session, company_id, paid_at.year, "payment")
 
     payment = VendorPayment(
@@ -375,9 +426,13 @@ async def create_payment(session: AsyncSession, data: VendorPaymentCreate) -> Ve
         supplier_id=data.supplier_id,
         status=VendorPaymentStatus.ISSUED,
         external_ref=data.external_ref,
-        currency_code=_PHASE_1_CURRENCY,
+        currency_code=supplier.currency_code,
         amount=data.amount,
         allocated_amount=_ZERO,
+        exchange_rate=eff_rate,
+        rate_date=resolved_fx.rate_date,
+        functional_amount=functional_amount,
+        functional_allocated_amount=_ZERO,
         paid_at=paid_at,
         custom_data=normalized_custom_data,
     )
@@ -394,13 +449,23 @@ async def create_payment(session: AsyncSession, data: VendorPaymentCreate) -> Ve
             "payment_no": payment_no,
             "supplier_id": data.supplier_id,
             "amount": data.amount,
+            "currency_code": payment.currency_code,
+            "exchange_rate": eff_rate,
+            "rate_date": resolved_fx.rate_date,
+            "functional_amount": functional_amount,
         },
     )
     await session.flush()
 
     if data.allocations:
         require_permission("payables.payment.allocate")
-        await allocate_payment_core(session, payment.id, data.external_ref, data.allocations)
+        await allocate_payment_core(
+            session,
+            payment.id,
+            data.external_ref,
+            data.allocations,
+            allocation_date=data.allocation_date,
+        )
 
     await session.flush()
     return payment
@@ -463,7 +528,7 @@ async def void_payment(session: AsyncSession, payment_id: uuid.UUID) -> VendorPa
         entity_type=WorkflowEntityType.VENDOR_PAYMENT,
         entity_id=payment.id,
         transition=WorkflowTransition.VOID,
-        amount=payment.amount,
+        amount=payment.functional_amount,
     )
 
     company_id = require_current_company_id()
@@ -479,6 +544,10 @@ async def void_payment(session: AsyncSession, payment_id: uuid.UUID) -> VendorPa
             "event_date": payment.voided_at.date(),
             "payment_no": payment.payment_no,
             "amount": payment.amount,
+            "currency_code": payment.currency_code,
+            "exchange_rate": payment.exchange_rate,
+            "rate_date": payment.rate_date,
+            "functional_amount": payment.functional_amount,
         },
     )
     await session.flush()
@@ -490,9 +559,15 @@ async def void_payment(session: AsyncSession, payment_id: uuid.UUID) -> VendorPa
 # ---------------------------------------------------------------------------
 
 
-def _fingerprint_allocations(allocations: Sequence[VendorPaymentAllocationIn]) -> str:
+def _fingerprint_allocations(
+    allocations: Sequence[VendorPaymentAllocationIn],
+    *,
+    allocation_date: date | None = None,
+) -> str:
     normalized = sorted((str(a.bill_id), str(a.amount)) for a in allocations)
     raw = "|".join(f"{bill_id}:{amount}" for bill_id, amount in normalized)
+    if allocation_date is not None:
+        raw = f"date={allocation_date.isoformat()}|{raw}"
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -530,11 +605,89 @@ def _validate_target_bills_for_payment(
     return total_requested
 
 
+def _resolve_effective_allocation_date(
+    payment: VendorPayment,
+    bills_by_id: dict[uuid.UUID, VendorBill],
+    allocation_date: date | None,
+) -> date:
+    pay_date = payment.paid_at.astimezone(timezone.utc).date()  # noqa: UP017
+    min_alloc_date = max([pay_date, *(bill.bill_date for bill in bills_by_id.values())])
+    if allocation_date is not None:
+        if allocation_date < min_alloc_date:
+            raise DomainValidationError(
+                f"allocation_date {allocation_date} cannot precede latest document date "
+                f"{min_alloc_date}"
+            )
+        return allocation_date
+    return max(min_alloc_date, datetime.now(timezone.utc).date())  # noqa: UP017
+
+
+def _apply_vendor_allocations(
+    session: AsyncSession,
+    *,
+    company_id: uuid.UUID,
+    command_id: uuid.UUID,
+    payment: VendorPayment,
+    bills_by_id: dict[uuid.UUID, VendorBill],
+    allocations_in: Sequence[VendorPaymentAllocationIn],
+    effective_alloc_date: date,
+) -> Decimal:
+    pay_remaining_txn = payment.amount - payment.allocated_amount
+    pay_remaining_fn = payment.functional_amount - payment.functional_allocated_amount
+    total_pay_fn = _ZERO
+    net_realized_fx = _ZERO
+
+    for item in allocations_in:
+        bill = bills_by_id[item.bill_id]
+        bill_fn = allocate_functional_amount(
+            alloc_txn=item.amount,
+            remaining_txn=bill.total - bill.settled_amount,
+            remaining_functional=bill.functional_total - bill.functional_settled_amount,
+            exchange_rate=bill.exchange_rate,
+        )
+        pay_fn = allocate_functional_amount(
+            alloc_txn=item.amount,
+            remaining_txn=pay_remaining_txn,
+            remaining_functional=pay_remaining_fn,
+            exchange_rate=payment.exchange_rate,
+        )
+        realized_fx = round_half_even_6dp(bill_fn - pay_fn)
+        pay_remaining_txn -= item.amount
+        pay_remaining_fn -= pay_fn
+        total_pay_fn += pay_fn
+        net_realized_fx += realized_fx
+
+        session.add(
+            VendorPaymentAllocation(
+                company_id=company_id,
+                payment_id=payment.id,
+                bill_id=item.bill_id,
+                command_id=command_id,
+                amount=item.amount,
+                allocation_date=effective_alloc_date,
+                bill_functional_amount=bill_fn,
+                payment_functional_amount=pay_fn,
+                realized_fx_gain_loss=realized_fx,
+            )
+        )
+        bill.settled_amount += item.amount
+        bill.functional_settled_amount += bill_fn
+        if bill.settled_amount >= bill.total:
+            bill.status = VendorBillStatus.PAID
+        elif bill.settled_amount > 0:
+            bill.status = VendorBillStatus.PARTIAL
+
+    payment.functional_allocated_amount += total_pay_fn
+    return round_half_even_6dp(net_realized_fx)
+
+
 async def allocate_payment_core(
     session: AsyncSession,
     payment_id: uuid.UUID,
     request_ref: str,
     allocations_in: Sequence[VendorPaymentAllocationIn],
+    *,
+    allocation_date: date | None = None,
 ) -> VendorPayment:
     company_id = require_current_company_id()
     if not allocations_in:
@@ -555,7 +708,7 @@ async def allocate_payment_core(
     if payment.status == VendorPaymentStatus.VOIDED:
         raise ConflictError(f"VendorPayment {payment_id} is voided; cannot allocate")
 
-    fingerprint = _fingerprint_allocations(allocations_in)
+    fingerprint = _fingerprint_allocations(allocations_in, allocation_date=allocation_date)
     existing_cmd = (
         await session.execute(
             select(VendorPaymentAllocationCommand).where(
@@ -589,6 +742,7 @@ async def allocate_payment_core(
         )
 
     total_requested = _validate_target_bills_for_payment(payment, bills_by_id, allocations_in)
+    effective_alloc_date = _resolve_effective_allocation_date(payment, bills_by_id, allocation_date)
 
     command = VendorPaymentAllocationCommand(
         company_id=company_id,
@@ -599,24 +753,32 @@ async def allocate_payment_core(
     session.add(command)
     await session.flush()
 
-    for item in allocations_in:
-        bill = bills_by_id[item.bill_id]
-        session.add(
-            VendorPaymentAllocation(
-                company_id=company_id,
-                payment_id=payment_id,
-                bill_id=item.bill_id,
-                command_id=command.id,
-                amount=item.amount,
-            )
-        )
-        bill.settled_amount += item.amount
-        if bill.settled_amount >= bill.total:
-            bill.status = VendorBillStatus.PAID
-        elif bill.settled_amount > 0:
-            bill.status = VendorBillStatus.PARTIAL
-
+    net_realized_fx = _apply_vendor_allocations(
+        session,
+        company_id=company_id,
+        command_id=command.id,
+        payment=payment,
+        bills_by_id=bills_by_id,
+        allocations_in=allocations_in,
+        effective_alloc_date=effective_alloc_date,
+    )
     payment.allocated_amount += total_requested
+
+    if net_realized_fx != 0:
+        await events.publish(
+            session,
+            PAYABLES_FX_REALIZED_POSTED_EVENT_TYPE,
+            {
+                "company_id": company_id,
+                "source_id": command.id,
+                "event_date": effective_alloc_date,
+                "payment_id": payment.id,
+                "request_ref": request_ref,
+                "currency_code": payment.currency_code,
+                "realized_fx_gain_loss": net_realized_fx,
+            },
+        )
+
     await session.flush()
     return payment
 
@@ -626,10 +788,18 @@ async def allocate_payment(
     payment_id: uuid.UUID,
     request_ref: str,
     allocations_in: Sequence[VendorPaymentAllocationIn],
+    *,
+    allocation_date: date | None = None,
 ) -> VendorPayment:
     """Allocate an issued vendor payment across one or more vendor bills (flush-only)."""
     require_permission("payables.payment.allocate")
-    return await allocate_payment_core(session, payment_id, request_ref, allocations_in)
+    return await allocate_payment_core(
+        session,
+        payment_id,
+        request_ref,
+        allocations_in,
+        allocation_date=allocation_date,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -648,7 +818,9 @@ async def get_ap_aging(
     bill_rows = select(
         VendorBill.supplier_id.label("supplier_id"),
         literal("bill").label("kind"),
-        (VendorBill.total - VendorBill.settled_amount).label("amount"),
+        (VendorBill.functional_total - VendorBill.functional_settled_amount).label("amount"),
+        (VendorBill.total - VendorBill.settled_amount).label("txn_amount"),
+        VendorBill.currency_code.label("currency_code"),
         VendorBill.due_date.label("due_date"),
     ).where(
         VendorBill.company_id == company_id,
@@ -658,7 +830,11 @@ async def get_ap_aging(
     payment_rows = select(
         VendorPayment.supplier_id.label("supplier_id"),
         literal("credit").label("kind"),
-        (VendorPayment.amount - VendorPayment.allocated_amount).label("amount"),
+        (VendorPayment.functional_amount - VendorPayment.functional_allocated_amount).label(
+            "amount"
+        ),
+        (VendorPayment.amount - VendorPayment.allocated_amount).label("txn_amount"),
+        VendorPayment.currency_code.label("currency_code"),
         sa_cast(null(), SA_Date).label("due_date"),
     ).where(
         VendorPayment.company_id == company_id,
@@ -670,9 +846,10 @@ async def get_ap_aging(
         sa_cast(literal(effective_bucket_date), SA_Date) - inner.c.due_date, Integer
     )
 
-    def _bucket_sum(*conditions: Any) -> Any:
+    def _bucket_sum(*conditions: Any, col: Any = None) -> Any:
         zero = sa_cast(0, AMOUNT)
-        return func.coalesce(func.sum(case((and_(*conditions), inner.c.amount), else_=zero)), zero)
+        target_col = inner.c.amount if col is None else col
+        return func.coalesce(func.sum(case((and_(*conditions), target_col), else_=zero)), zero)
 
     outer_stmt = select(
         inner.c.supplier_id,
@@ -686,6 +863,10 @@ async def get_ap_aging(
         ),
         _bucket_sum(inner.c.kind == "bill", days_past_due > 90).label("d90_plus"),
         _bucket_sum(inner.c.kind == "credit").label("unapplied"),
+        _bucket_sum(inner.c.kind == "bill", col=inner.c.txn_amount).label("txn_open"),
+        _bucket_sum(inner.c.kind == "credit", col=inner.c.txn_amount).label("txn_unapplied"),
+        func.max(inner.c.currency_code).label("txn_currency_code"),
+        company_functional_currency_subquery(company_id).label("functional_currency_code"),
     ).group_by(inner.c.supplier_id)
 
     fetched = (await session.execute(outer_stmt)).all()
@@ -695,6 +876,7 @@ async def get_ap_aging(
     for r in fetched:
         supplier = suppliers[r.supplier_id]
         net_total = r.current + r.d1_30 + r.d31_60 + r.d61_90 + r.d90_plus - r.unapplied
+        txn_net_total = r.txn_open - r.txn_unapplied
         rows.append(
             APAgingRow(
                 supplier_id=r.supplier_id,
@@ -707,6 +889,9 @@ async def get_ap_aging(
                 days_90_plus=r.d90_plus,
                 unapplied_payments=r.unapplied,
                 net_total=net_total,
+                functional_currency_code=str(r.functional_currency_code).strip().upper(),
+                txn_currency_code=str(r.txn_currency_code),
+                txn_net_total=txn_net_total,
             )
         )
     rows.sort(key=lambda r: r.supplier_code)

@@ -43,6 +43,7 @@ from app.core.db import Base, CustomDataMixin, TimestampAuditMixin
 from app.core.tenancy import TenantScopedMixin
 
 AMOUNT = Numeric(20, 6)
+RATE = Numeric(20, 10)
 
 
 class VendorBillStatus(str, enum.Enum):
@@ -99,6 +100,24 @@ class VendorBill(Base, TenantScopedMixin, TimestampAuditMixin, CustomDataMixin):
             "supplier_invoice_no IS NULL OR length(btrim(supplier_invoice_no)) > 0",
             name="ck_vendor_bills_invoice_no_nonempty",
         ),
+        CheckConstraint("exchange_rate > 0", name="ck_vendor_bills_exchange_rate_positive"),
+        CheckConstraint("functional_total > 0", name="ck_vendor_bills_functional_total_positive"),
+        CheckConstraint(
+            "receipt_functional_total > 0",
+            name="ck_vendor_bills_receipt_functional_total_positive",
+        ),
+        CheckConstraint(
+            "functional_settled_amount >= 0 AND functional_settled_amount <= functional_total",
+            name="ck_vendor_bills_functional_settled_bounds",
+        ),
+        CheckConstraint(
+            "(status::text = 'OPEN' AND functional_settled_amount = 0) "
+            "OR (status::text = 'PARTIAL' AND functional_settled_amount > 0 "
+            "    AND functional_settled_amount < functional_total) "
+            "OR (status::text = 'PAID' AND functional_settled_amount = functional_total) "
+            "OR (status::text = 'VOIDED' AND functional_settled_amount = 0)",
+            name="ck_vendor_bills_status_functional_settled_consistency",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -123,6 +142,13 @@ class VendorBill(Base, TenantScopedMixin, TimestampAuditMixin, CustomDataMixin):
     due_date: Mapped[date] = mapped_column(Date, nullable=False)
     total: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False)
     settled_amount: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False, server_default="0")
+    exchange_rate: Mapped[Decimal] = mapped_column(RATE, nullable=False, server_default="1")
+    rate_date: Mapped[date] = mapped_column(Date, nullable=False)
+    functional_total: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False)
+    receipt_functional_total: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False)
+    functional_settled_amount: Mapped[Decimal] = mapped_column(
+        AMOUNT, nullable=False, server_default="0"
+    )
     snapshot_supplier_code: Mapped[str] = mapped_column(String(32), nullable=False)
     snapshot_supplier_name: Mapped[str] = mapped_column(String(255), nullable=False)
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -148,6 +174,18 @@ class VendorPayment(Base, TenantScopedMixin, TimestampAuditMixin, CustomDataMixi
             "(status = 'VOIDED') = (voided_at IS NOT NULL)",
             name="ck_vendor_payments_voided_at_consistency",
         ),
+        CheckConstraint("exchange_rate > 0", name="ck_vendor_payments_exchange_rate_positive"),
+        CheckConstraint(
+            "functional_amount > 0", name="ck_vendor_payments_functional_amount_positive"
+        ),
+        CheckConstraint(
+            "functional_allocated_amount >= 0 AND functional_allocated_amount <= functional_amount",
+            name="ck_vendor_payments_functional_allocated_bounds",
+        ),
+        CheckConstraint(
+            "status::text != 'VOIDED' OR functional_allocated_amount = 0",
+            name="ck_vendor_payments_voided_zero_functional_allocated",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -166,6 +204,12 @@ class VendorPayment(Base, TenantScopedMixin, TimestampAuditMixin, CustomDataMixi
     )
     amount: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False)
     allocated_amount: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False, server_default="0")
+    exchange_rate: Mapped[Decimal] = mapped_column(RATE, nullable=False, server_default="1")
+    rate_date: Mapped[date] = mapped_column(Date, nullable=False)
+    functional_amount: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False)
+    functional_allocated_amount: Mapped[Decimal] = mapped_column(
+        AMOUNT, nullable=False, server_default="0"
+    )
     paid_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -202,6 +246,14 @@ class VendorPaymentAllocation(Base, TenantScopedMixin):
     __tablename__ = "vendor_payment_allocations"
     __table_args__ = (
         CheckConstraint("amount > 0", name="ck_vendor_payment_allocations_amount_positive"),
+        CheckConstraint(
+            "bill_functional_amount > 0 AND payment_functional_amount > 0",
+            name="ck_vendor_payment_allocations_fn_positive",
+        ),
+        CheckConstraint(
+            "realized_fx_gain_loss = bill_functional_amount - payment_functional_amount",
+            name="ck_vendor_payment_allocations_fx_identity",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -219,6 +271,12 @@ class VendorPaymentAllocation(Base, TenantScopedMixin):
         nullable=False,
     )
     amount: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False)
+    allocation_date: Mapped[date] = mapped_column(Date, nullable=False)
+    bill_functional_amount: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False)
+    payment_functional_amount: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False)
+    realized_fx_gain_loss: Mapped[Decimal] = mapped_column(
+        AMOUNT, nullable=False, server_default="0"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

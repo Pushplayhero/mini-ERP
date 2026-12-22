@@ -16,6 +16,7 @@ WEEK9 Slice E (ADR-009 Decision 11 & 12): Global reference data writes
 from __future__ import annotations
 
 import uuid
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
@@ -34,6 +35,7 @@ from app.modules.masterdata.schemas import (
     CustomerRead,
     CustomerUpdate,
     ExchangeRateRead,
+    ExchangeRateResolveRead,
     ProductCreate,
     ProductRead,
     ProductUpdate,
@@ -353,3 +355,22 @@ async def list_currencies(session: DbSession) -> list[CurrencyRead]:
 async def list_exchange_rates(session: DbSession) -> list[ExchangeRateRead]:
     rates = await service.list_exchange_rates(session)
     return [ExchangeRateRead.model_validate(r) for r in rates]
+
+
+@router.get(
+    "/exchange-rates/resolve",
+    response_model=ExchangeRateResolveRead,
+    dependencies=[Depends(RequiresPermission("masterdata.exchange_rate.read"))],
+)
+async def resolve_exchange_rate(
+    session: DbSession,
+    from_currency: str,
+    to_currency: str,
+    as_of_date: date,
+) -> ExchangeRateResolveRead:
+    return await service.resolve_exchange_rate_read(
+        session,
+        from_currency=from_currency,
+        to_currency=to_currency,
+        as_of_date=as_of_date,
+    )

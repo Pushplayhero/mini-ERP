@@ -552,10 +552,23 @@ async def _prepare_issue_source_context(
     buyer_name = data.buyer_name.strip() if data.buyer_name else None
     lines_data: list[tuple[str, Decimal, str | None, Decimal, Decimal]] = []
 
+    company_id = require_current_company_id()
+    company = await masterdata_service.get_company_snapshot_unchecked(session, company_id)
+    if company.functional_currency_code != "TWD":
+        raise DomainValidationError(
+            f"Taiwan e-invoice requires functional_currency_code 'TWD' "
+            f"(got {company.functional_currency_code!r})"
+        )
+
     if data.receivables_invoice_id is not None:
         ar_inv = await receivables_service.get_invoice_for_localization_unchecked(
             session, data.receivables_invoice_id, for_share=True
         )
+        if ar_inv.currency_code != "TWD":
+            raise DomainValidationError(
+                f"Cannot issue Taiwan e-invoice for non-TWD invoice {ar_inv.invoice_no} "
+                f"(currency_code={ar_inv.currency_code!r})"
+            )
         inv_status = str(ar_inv.status.value if hasattr(ar_inv.status, "value") else ar_inv.status)
         if inv_status == "voided":
             raise DomainValidationError(

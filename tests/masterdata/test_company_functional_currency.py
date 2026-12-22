@@ -36,26 +36,35 @@ async def test_post_companies_http_endpoint_is_removed_405(client: AsyncClient) 
 
 
 @pytest.mark.asyncio
-async def test_create_company_with_non_twd_functional_currency_is_rejected(
+async def test_create_company_with_unregistered_functional_currency_is_rejected(
     db_session: AsyncSession,
 ) -> None:
-    # 1. Programmatic creation raises validation error
-    with pytest.raises(ValidationError, match="functional_currency_code must be 'TWD'"):
+    # 1. Unregistered currency fails closed with DomainValidationError
+    with pytest.raises(DomainValidationError, match="not registered"):
         await manage_companies.create_company(
-            code="USDCO",
-            name="USD Co.",
-            functional_currency_code="USD",
+            code="ZZZCO",
+            name="Unknown Currency Co.",
+            functional_currency_code="ZZZ",
             session=db_session,
         )
 
-    # 2. CLI _main exits with non-zero status
+    # 2. Malformed ISO code fails Pydantic validation
+    with pytest.raises(ValidationError, match="3-letter ASCII ISO code"):
+        await manage_companies.create_company(
+            code="BADCO",
+            name="Bad Code Co.",
+            functional_currency_code="12$",
+            session=db_session,
+        )
+
+    # 3. CLI _main exits with non-zero status on unregistered currency
     rc = await manage_companies._main(
-        ["--code", "USDCLI", "--name", "USD CLI Co.", "--functional-currency-code", "USD"],
+        ["--code", "ZZZCLI", "--name", "ZZZ CLI Co.", "--functional-currency-code", "ZZZ"],
         dispose=False,
     )
     assert rc == 1
 
-    # 3. Empty/whitespace company code is rejected
+    # 4. Empty/whitespace company code is rejected
     with pytest.raises(DomainValidationError, match="Company code must not be empty"):
         await manage_companies.create_company(
             code="   ",
@@ -63,6 +72,21 @@ async def test_create_company_with_non_twd_functional_currency_is_rejected(
             functional_currency_code="TWD",
             session=db_session,
         )
+
+
+@pytest.mark.asyncio
+async def test_create_company_with_usd_functional_currency_succeeds(
+    db_session: AsyncSession,
+) -> None:
+    code = f"USD_{uuid.uuid4().hex[:4].upper()}"
+    company = await manage_companies.create_company(
+        code=code,
+        name="USD Co.",
+        functional_currency_code="usd",
+        session=db_session,
+    )
+    assert company.code == code
+    assert company.functional_currency_code == "USD"
 
 
 @pytest.mark.asyncio

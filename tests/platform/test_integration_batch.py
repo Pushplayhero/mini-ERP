@@ -137,11 +137,11 @@ async def test_batch_import_customer_validation_failure(
         permission_codes=frozenset({"platform.integration.import"}),
     )
 
-    # Row 2 has unsupported currency USD in Phase 1
+    # Row 2 has unregistered currency ZZZ
     csv_data = (
         "code,name,credit_limit,currency_code\n"
         "CUST10,Valid Customer,1000.00,TWD\n"
-        "CUST11,Bad Customer,2000.00,USD\n"
+        "CUST11,Bad Customer,2000.00,ZZZ\n"
     )
 
     with company_context(co_id), actor_context(actor):
@@ -625,6 +625,7 @@ async def test_batch_export_vendor_bill_and_vendor_payment(
         await db_session.flush()
 
         now_utc = datetime.now(timezone.utc)  # noqa: UP017
+        today_utc = now_utc.date()
         po = PurchaseOrder(
             company_id=co_id,
             order_no="PO-2026-000099",
@@ -635,11 +636,13 @@ async def test_batch_export_vendor_bill_and_vendor_payment(
             snapshot_supplier_code="APSUP1",
             snapshot_supplier_name="AP Vendor",
             received_at=now_utc,
+            received_exchange_rate=Decimal("1.0000000000"),
+            received_rate_date=today_utc,
+            received_functional_total=Decimal("250.000000"),
         )
         db_session.add(po)
         await db_session.flush()
 
-        today_utc = now_utc.date()
         bill = VendorBill(
             company_id=co_id,
             bill_no="BILL-2026-000001",
@@ -653,6 +656,11 @@ async def test_batch_export_vendor_bill_and_vendor_payment(
             due_date=date(today_utc.year, today_utc.month, today_utc.day),
             total=Decimal("250.000000"),
             settled_amount=Decimal("0.000000"),
+            exchange_rate=Decimal("1.0000000000"),
+            rate_date=today_utc,
+            functional_total=Decimal("250.000000"),
+            receipt_functional_total=Decimal("250.000000"),
+            functional_settled_amount=Decimal("0.000000"),
             snapshot_supplier_code="APSUP1",
             snapshot_supplier_name="AP Vendor",
         )
@@ -665,6 +673,10 @@ async def test_batch_export_vendor_bill_and_vendor_payment(
             currency_code="TWD",
             amount=Decimal("250.000000"),
             allocated_amount=Decimal("0.000000"),
+            exchange_rate=Decimal("1.0000000000"),
+            rate_date=today_utc,
+            functional_amount=Decimal("250.000000"),
+            functional_allocated_amount=Decimal("0.000000"),
             paid_at=now_utc,
         )
         db_session.add_all([bill, pay])

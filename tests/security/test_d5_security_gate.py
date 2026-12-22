@@ -1306,14 +1306,14 @@ def _micro_budget_ledger(root: Path, sha: str, units: tuple[str, ...], destinati
     return ledger
 
 
-def test_manifest_assigns_exactly_377_current_tracked_files() -> None:
+def test_manifest_assigns_exactly_384_current_tracked_files() -> None:
     repo = Path(__file__).resolve().parents[2]
     assignments = gate.validate_manifest(repo)
-    assert [len(assignments[shard]) for shard in gate.SHARD_IDS] == [101, 108, 56, 74, 38]
-    assert sum(map(len, assignments.values())) == 377
+    assert [len(assignments[shard]) for shard in gate.SHARD_IDS] == [103, 109, 58, 75, 39]
+    assert sum(map(len, assignments.values())) == 384
 
 
-def test_micro_profile_assigns_all_377_current_files_once() -> None:
+def test_micro_profile_assigns_all_384_current_files_once() -> None:
     repo = Path(__file__).resolve().parents[2]
     assignments = gate.validate_manifest(repo, profile="micro-v2")
     config = gate._profile_config("micro-v2")
@@ -1324,20 +1324,20 @@ def test_micro_profile_assigns_all_377_current_files_once() -> None:
     assert [len(assignments[unit]) for unit in gate.MICRO_UNIT_IDS] == [
         74,
         19,
-        18,
+        20,
         58,
         41,
-        16,
+        18,
         8,
         28,
         14,
-        26,
-        35,
-        2,
+        27,
         36,
         2,
+        37,
+        2,
     ]
-    assert sum(map(len, assignments.values())) == 377
+    assert sum(map(len, assignments.values())) == 384
     assert {"scripts/d5_security_gate.py"}.issubset(assignments["u12_gate"])
     assert {"tests/security/test_d5_security_gate.py"}.issubset(assignments["u12_gate"])
     assert {"docs/security/d5-shards.json"}.issubset(assignments["u13_governance"])

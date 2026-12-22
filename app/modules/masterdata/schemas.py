@@ -31,28 +31,27 @@ from app.modules.masterdata.models import AccountType
 _MONEY_QUANTUM = Decimal("0.000001")  # NUMERIC(20, 6)
 
 
+_RATE_QUANTUM = Decimal("0.0000000001")  # NUMERIC(20, 10)
+
+
 def _round_half_even_6dp(value: Decimal) -> Decimal:
     return value.quantize(_MONEY_QUANTUM, rounding=ROUND_HALF_EVEN)
+
+
+def _round_half_even_10dp(value: Decimal) -> Decimal:
+    return value.quantize(_RATE_QUANTUM, rounding=ROUND_HALF_EVEN)
+
+
+def _normalize_iso_currency(value: str) -> str:
+    cleaned = value.strip().upper()
+    if len(cleaned) != 3 or not cleaned.isalpha() or not cleaned.isascii():
+        raise ValueError(f"currency_code must be a 3-letter ASCII ISO code (got {value!r})")
+    return cleaned
 
 
 # ---------------------------------------------------------------------------
 # Company
 # ---------------------------------------------------------------------------
-
-# Diff-review fix (ADR-005 R1 / master-plan §10.1): `ledger.service` hardcodes
-# `FUNCTIONAL_CURRENCY = "TWD"` rather than reading each company's own
-# `functional_currency_code` — a deliberate Phase 1 simplification, per
-# ADR-005 R1's own words: "Phase 1 is TWD-only in practice". That statement
-# was previously true only by convention (nothing stopped a client from
-# creating a company with any registered currency), so a company created
-# with, say, `functional_currency_code="USD"` would silently get every
-# journal line rejected (ledger only accepts TWD) or, worse, have genuinely
-# non-functional-currency amounts treated as if they were functional —
-# undermining the "balance enforced in functional currency" invariant for
-# that company's entire ledger. Enforcing the assumption here, at company
-# creation, makes masterdata and ledger agree on what Phase 1 actually
-# supports instead of ledger silently assuming it.
-_PHASE_1_FUNCTIONAL_CURRENCY = "TWD"
 
 
 class CompanyCreate(BaseModel):
@@ -64,15 +63,8 @@ class CompanyCreate(BaseModel):
 
     @field_validator("functional_currency_code")
     @classmethod
-    def _functional_currency_is_phase_1_supported(cls, value: str) -> str:
-        if value != _PHASE_1_FUNCTIONAL_CURRENCY:
-            raise ValueError(
-                f"functional_currency_code must be {_PHASE_1_FUNCTIONAL_CURRENCY!r} in Phase 1 "
-                f"(got {value!r}) — real multi-currency posting is out of scope until Phase 3 "
-                "(see ADR-005 R1); the ledger module hardcodes this same assumption and would "
-                "silently mishandle a company with a different functional currency"
-            )
-        return value
+    def _normalize_functional_currency(cls, value: str) -> str:
+        return _normalize_iso_currency(value)
 
 
 class CompanyUpdate(BaseModel):
@@ -112,22 +104,10 @@ class CustomerCreate(BaseModel):
     is_active: bool = True
     custom_data: dict[str, Any] = Field(default_factory=dict)
 
-    # ADR-008 R12: unrestricted `currency_code` let a non-TWD customer's
-    # order reach `shipped` and have receivables post its raw number as
-    # TWD — enforced here at the source, same pattern (and same reasoning)
-    # as `CompanyCreate`'s `functional_currency_code` validator above.
     @field_validator("currency_code")
     @classmethod
-    def _currency_is_phase_1_supported(cls, value: str) -> str:
-        if value != _PHASE_1_FUNCTIONAL_CURRENCY:
-            raise ValueError(
-                f"currency_code must be {_PHASE_1_FUNCTIONAL_CURRENCY!r} in Phase 1 (got "
-                f"{value!r}) — ADR-008 R12: real multi-currency invoicing/payment is out of "
-                "scope until Phase 3; ledger and receivables both hardcode this same "
-                "assumption and would silently mishandle a customer with a different "
-                "transaction currency"
-            )
-        return value
+    def _normalize_customer_currency(cls, value: str) -> str:
+        return _normalize_iso_currency(value)
 
     @field_validator("credit_limit")
     @classmethod
@@ -145,13 +125,8 @@ class CustomerUpdate(BaseModel):
 
     @field_validator("currency_code")
     @classmethod
-    def _currency_is_phase_1_supported(cls, value: str | None) -> str | None:
-        if value is not None and value != _PHASE_1_FUNCTIONAL_CURRENCY:
-            raise ValueError(
-                f"currency_code must be {_PHASE_1_FUNCTIONAL_CURRENCY!r} in Phase 1 (got "
-                f"{value!r}) — see CustomerCreate's validator (ADR-008 R12)"
-            )
-        return value
+    def _normalize_customer_currency_opt(cls, value: str | None) -> str | None:
+        return None if value is None else _normalize_iso_currency(value)
 
     @field_validator("credit_limit")
     @classmethod
@@ -190,14 +165,8 @@ class SupplierCreate(BaseModel):
 
     @field_validator("currency_code")
     @classmethod
-    def _currency_is_phase_1_supported(cls, value: str) -> str:
-        if value != _PHASE_1_FUNCTIONAL_CURRENCY:
-            raise ValueError(
-                f"currency_code must be {_PHASE_1_FUNCTIONAL_CURRENCY!r} (got {value!r}) "
-                "— ADR-014: real multi-currency AP/invoicing is deferred until multi-currency "
-                "ledger settlement is introduced"
-            )
-        return value
+    def _normalize_supplier_currency(cls, value: str) -> str:
+        return _normalize_iso_currency(value)
 
 
 class SupplierUpdate(BaseModel):
@@ -209,13 +178,8 @@ class SupplierUpdate(BaseModel):
 
     @field_validator("currency_code")
     @classmethod
-    def _currency_is_phase_1_supported(cls, value: str | None) -> str | None:
-        if value is not None and value != _PHASE_1_FUNCTIONAL_CURRENCY:
-            raise ValueError(
-                f"currency_code must be {_PHASE_1_FUNCTIONAL_CURRENCY!r} (got {value!r}) "
-                "— see SupplierCreate's validator (ADR-014)"
-            )
-        return value
+    def _normalize_supplier_currency_opt(cls, value: str | None) -> str | None:
+        return None if value is None else _normalize_iso_currency(value)
 
 
 class SupplierRead(BaseModel):
@@ -403,14 +367,38 @@ class CurrencyRead(BaseModel):
 class ExchangeRateCreate(BaseModel):
     from_currency_code: str = Field(min_length=3, max_length=3)
     to_currency_code: str = Field(min_length=3, max_length=3)
-    rate: Decimal
+    rate: Decimal = Field(gt=0)
     rate_date: date
+
+    @field_validator("from_currency_code", "to_currency_code")
+    @classmethod
+    def _normalize_pair_code(cls, value: str) -> str:
+        return _normalize_iso_currency(value)
+
+    @field_validator("rate")
+    @classmethod
+    def _round_and_require_positive_rate(cls, value: Decimal) -> Decimal:
+        rounded = _round_half_even_10dp(value)
+        if rounded <= 0:
+            raise ValueError("rate must be > 0 after rounding to 10 decimal places")
+        return rounded
 
 
 class ExchangeRateRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    from_currency_code: str
+    to_currency_code: str
+    rate: Decimal
+    rate_date: date
+
+
+class ExchangeRateResolveRead(BaseModel):
+    """Resolved direct exchange-rate snapshot (`rate_date <= as_of_date`, ADR-021)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
     from_currency_code: str
     to_currency_code: str
     rate: Decimal

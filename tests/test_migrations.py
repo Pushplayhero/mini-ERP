@@ -42,6 +42,7 @@ _BEFORE_MIGRATION_0018 = "b1c2d3e4f5a6"  # 0018's own down_revision (0017's revi
 _BEFORE_MIGRATION_0019 = "c2d3e4f5a6b7"  # 0019's own down_revision (0018's revision id)
 _BEFORE_MIGRATION_0020 = "d3e4f5a6b7c8"  # 0020's own down_revision (0019's revision id)
 _BEFORE_MIGRATION_0021 = "e4f5a6b7c8d9"  # 0021's own down_revision (0020's revision id)
+_BEFORE_MIGRATION_0022 = "f5a6b7c8d9e0"  # 0022's own down_revision (0021's revision id)
 
 EXPECTED_TABLES = {
     "companies",
@@ -699,17 +700,17 @@ async def test_migration_0010_and_0011_seed_permissions_and_grant_all_to_admin(
         # + 3 (workflow in 0013) + 3 (integration in 0014)
         # + 10 (purchase/supplier in 0015) + 8 (payables in 0016)
         # + 6 (costing in 0017) + 11 (mrp in 0018) + 11 (taiwan localization in 0020)
-        # + 1 (platform.audit in 0021) = 102
+        # + 1 (platform.audit in 0021) + 2 (ledger.fx_revaluation in 0022) = 104
         assert (
-            perm_count == 102
-        ), f"expected exactly 102 permissions in total catalog, got {perm_count}"
+            perm_count == 104
+        ), f"expected exactly 104 permissions in total catalog, got {perm_count}"
 
         admin_grants = await conn.scalar(
             text("SELECT COUNT(*) FROM role_permissions WHERE role_code = 'admin'")
         )
         assert (
-            admin_grants == 102
-        ), f"expected admin role to have all 102 permissions, got {admin_grants}"
+            admin_grants == 104
+        ), f"expected admin role to have all 104 permissions, got {admin_grants}"
 
 
 @pytest.mark.asyncio
@@ -807,7 +808,7 @@ async def test_migration_0011_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
         assert "company_plugins" in table_names
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 102
+        assert perm_count == 104
 
 
 @pytest.mark.asyncio
@@ -925,7 +926,7 @@ async def test_migration_0012_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
         assert "custom_field_definitions" in table_names
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 102
+        assert perm_count == 104
 
 
 @pytest.mark.asyncio
@@ -1201,7 +1202,7 @@ async def test_migration_0013_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
         assert workflow_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 102
+        assert perm_count == 104
 
 
 @pytest.mark.asyncio
@@ -1460,7 +1461,7 @@ async def test_migration_0014_idempotent_downgrade_and_upgrade(
         assert integration_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 102
+        assert perm_count == 104
 
 
 @pytest.mark.asyncio
@@ -1657,7 +1658,7 @@ async def test_migration_0015_downgrade_upgrade_cycle_is_safe(
         assert new_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 102
+        assert perm_count == 104
 
 
 @pytest.mark.asyncio
@@ -1867,7 +1868,7 @@ async def test_migration_0016_downgrade_upgrade_cycle_is_safe(
         assert payables_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 102
+        assert perm_count == 104
 
 
 @pytest.mark.asyncio
@@ -2075,7 +2076,7 @@ async def test_migration_0017_downgrade_upgrade_cycle_is_safe(
         assert costing_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 102
+        assert perm_count == 104
 
 
 @pytest.mark.asyncio
@@ -2276,7 +2277,7 @@ async def test_migration_0018_downgrade_upgrade_cycle_is_safe(
         assert mrp_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 102
+        assert perm_count == 104
 
 
 @pytest.mark.asyncio
@@ -2497,7 +2498,7 @@ async def test_migration_0019_downgrade_upgrade_cycle_is_safe(
                 "  AND c.relrowsecurity AND c.relforcerowsecurity"
             )
         )
-        assert forced_count == 55
+        assert forced_count == 57
 
 
 @pytest.mark.asyncio
@@ -2570,7 +2571,7 @@ async def test_migration_0020_schema_and_rls_matches_adr_019(db_engine: AsyncEng
         rls_map = {name: (rls, force) for name, rls, force in rls_rows}
         for tbl in phase4_tables:
             assert rls_map[tbl] == (True, True), f"Expected RLS enabled+forced on {tbl}"
-        assert sum(1 for v in rls_map.values() if v == (True, True)) == 55
+        assert sum(1 for v in rls_map.values() if v == (True, True)) == 57
 
     docs = schema["tw_einvoice_documents"]
     assert "uq_tw_einvoice_docs_ar_invoice_live" in docs["indexes"]
@@ -2667,7 +2668,7 @@ async def test_migration_0020_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
         )
         assert phase4_tables.issubset(table_names)
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 102
+        assert perm_count == 104
         forced_count = await conn.scalar(
             text(
                 "SELECT COUNT(*) FROM pg_class c "
@@ -2676,7 +2677,7 @@ async def test_migration_0020_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
                 "  AND c.relrowsecurity AND c.relforcerowsecurity"
             )
         )
-        assert forced_count == 55
+        assert forced_count == 57
 
 
 @pytest.mark.asyncio
@@ -2826,7 +2827,7 @@ async def test_migration_0021_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
         )
         assert "audit_logs" in table_names
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 102
+        assert perm_count == 104
         forced_count = await conn.scalar(
             text(
                 "SELECT COUNT(*) FROM pg_class c "
@@ -2835,4 +2836,160 @@ async def test_migration_0021_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
                 "  AND c.relrowsecurity AND c.relforcerowsecurity"
             )
         )
-        assert forced_count == 55
+        assert forced_count == 57
+
+
+@pytest.mark.asyncio
+async def test_migration_0022_schema_rls_and_constraints_matches_adr_021(
+    db_engine: AsyncEngine,
+) -> None:
+    """Verify migration 0022 adds FX columns, fx_revaluation_* tables, CHECKs,
+    SELECT/INSERT runtime grants, forced RLS (57 tables), and 104 permissions.
+    """
+    from sqlalchemy import inspect
+
+    def _inspect(sync_conn: Connection) -> Any:
+        inspector = inspect(sync_conn)
+        return {
+            "tables": set(inspector.get_table_names()),
+            "er_checks": {ck["name"] for ck in inspector.get_check_constraints("exchange_rates")},
+            "er_indexes": {ix["name"] for ix in inspector.get_indexes("exchange_rates")},
+            "po_cols": {c["name"] for c in inspector.get_columns("purchase_orders")},
+            "inv_cols": {c["name"] for c in inspector.get_columns("invoices")},
+            "pa_cols": {c["name"] for c in inspector.get_columns("payment_allocations")},
+            "bill_cols": {c["name"] for c in inspector.get_columns("vendor_bills")},
+            "vpa_cols": {c["name"] for c in inspector.get_columns("vendor_payment_allocations")},
+            "run_checks": {
+                ck["name"] for ck in inspector.get_check_constraints("fx_revaluation_runs")
+            },
+            "line_checks": {
+                ck["name"] for ck in inspector.get_check_constraints("fx_revaluation_lines")
+            },
+        }
+
+    async with db_engine.connect() as conn:
+        info = await conn.run_sync(_inspect)
+        assert {"fx_revaluation_runs", "fx_revaluation_lines"}.issubset(info["tables"])
+        assert {
+            "ck_exchange_rates_rate_positive",
+            "ck_exchange_rates_distinct_currencies",
+        }.issubset(info["er_checks"])
+        assert "ix_exchange_rates_pair_date" in info["er_indexes"]
+        assert {
+            "received_exchange_rate",
+            "received_rate_date",
+            "received_functional_total",
+        }.issubset(info["po_cols"])
+        assert {
+            "exchange_rate",
+            "rate_date",
+            "functional_total",
+            "functional_settled_amount",
+        }.issubset(info["inv_cols"])
+        assert {
+            "allocation_date",
+            "invoice_functional_amount",
+            "payment_functional_amount",
+            "realized_fx_gain_loss",
+        }.issubset(info["pa_cols"])
+        assert {
+            "exchange_rate",
+            "rate_date",
+            "functional_total",
+            "receipt_functional_total",
+            "functional_settled_amount",
+        }.issubset(info["bill_cols"])
+        assert {
+            "allocation_date",
+            "bill_functional_amount",
+            "payment_functional_amount",
+            "realized_fx_gain_loss",
+        }.issubset(info["vpa_cols"])
+        assert "ck_fx_revaluation_runs_auto_reverse_consistency" in info["run_checks"]
+        assert "ck_fx_revaluation_lines_gain_loss_sign" in info["line_checks"]
+
+        for tbl in ("fx_revaluation_runs", "fx_revaluation_lines"):
+            privs = {
+                row[0]
+                for row in (
+                    await conn.execute(
+                        text(
+                            "SELECT privilege_type FROM information_schema.role_table_grants "
+                            "WHERE grantee = 'mini_erp_app' AND table_name = :t"
+                        ),
+                        {"t": tbl},
+                    )
+                ).all()
+            }
+            assert privs == {"SELECT", "INSERT"}
+
+        fx_perms = {
+            row[0]
+            for row in (
+                await conn.execute(
+                    text(
+                        "SELECT code FROM permissions "
+                        "WHERE code IN ('ledger.fx_revaluation.read', 'ledger.fx_revaluation.run')"
+                    )
+                )
+            ).all()
+        }
+        assert fx_perms == {"ledger.fx_revaluation.read", "ledger.fx_revaluation.run"}
+
+
+@pytest.mark.asyncio
+async def test_migration_0022_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEngine) -> None:
+    """Verify downgrade to _BEFORE_MIGRATION_0022 removes FX revaluation tables/perms and
+    upgrade head restores forced RLS (57 tables) and permissions (104).
+    """
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import inspect
+
+    from app.core import db as core_db
+
+    cfg = Config(str(PROJECT_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(PROJECT_ROOT / "alembic"))
+
+    await core_db.dispose_engine()
+    try:
+        await asyncio.to_thread(command.downgrade, cfg, _BEFORE_MIGRATION_0022)
+        engine = core_db.get_engine()
+        async with engine.connect() as conn:
+            tables = await conn.run_sync(
+                lambda sync_conn: set(inspect(sync_conn).get_table_names())
+            )
+            assert "fx_revaluation_runs" not in tables
+            assert "fx_revaluation_lines" not in tables
+            perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
+            assert perm_count == 102
+            forced_count = await conn.scalar(
+                text(
+                    "SELECT COUNT(*) FROM pg_class c "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'public' AND c.relkind = 'r' "
+                    "  AND c.relrowsecurity AND c.relforcerowsecurity"
+                )
+            )
+            assert forced_count == 55
+
+        await core_db.dispose_engine()
+        await asyncio.to_thread(command.upgrade, cfg, "head")
+    finally:
+        await core_db.dispose_engine()
+
+    engine = core_db.get_engine()
+    async with engine.connect() as conn:
+        tables = await conn.run_sync(lambda sync_conn: set(inspect(sync_conn).get_table_names()))
+        assert {"fx_revaluation_runs", "fx_revaluation_lines"}.issubset(tables)
+        perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
+        assert perm_count == 104
+        forced_count = await conn.scalar(
+            text(
+                "SELECT COUNT(*) FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'public' AND c.relkind = 'r' "
+                "  AND c.relrowsecurity AND c.relforcerowsecurity"
+            )
+        )
+        assert forced_count == 57

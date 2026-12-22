@@ -225,8 +225,18 @@ async def handle_ar_invoice_issued(session: AsyncSession, payload: BaseModel) ->
     if existing is not None:
         return
 
+    company = await masterdata_service.get_company_snapshot_unchecked(session, company_id)
+    if company.functional_currency_code != "TWD":
+        return
+
+    inv_currency = str(data.get("currency_code") or "TWD").strip().upper()
+    if inv_currency != "TWD":
+        return
+
     await _ensure_period_not_finalized(session, company_id, roc_ym)
     ar_inv = await receivables_service.get_invoice_for_localization_unchecked(session, source_id)
+    if ar_inv.currency_code != "TWD":
+        return
     customer = await masterdata_service.get_customer_snapshot_unchecked(session, ar_inv.customer_id)
     buyer_ban = _extract_valid_ban(customer.custom_data)
 
@@ -360,8 +370,18 @@ async def handle_ap_bill_issued(session: AsyncSession, payload: BaseModel) -> No
     if existing is not None:
         return
 
+    company = await masterdata_service.get_company_snapshot_unchecked(session, company_id)
+    if company.functional_currency_code != "TWD":
+        return
+
+    bill_currency = str(data.get("currency_code") or "TWD").strip().upper()
+    if bill_currency != "TWD":
+        return
+
     await _ensure_period_not_finalized(session, company_id, roc_ym)
     bill = await payables_service.get_vendor_bill_for_localization_unchecked(session, source_id)
+    if bill.currency_code != "TWD":
+        return
     supplier = await masterdata_service.get_supplier_snapshot_unchecked(session, bill.supplier_id)
     supplier_ban = _extract_valid_ban(supplier.custom_data)
     gui_num = _maybe_gui_number(bill.supplier_invoice_no)
@@ -1089,9 +1109,14 @@ async def _resolve_declarant_ids(
     override_reg: str | None = None,
 ) -> tuple[str, str]:
     company_id = require_current_company_id()
+    company = await masterdata_service.get_company_snapshot_unchecked(session, company_id)
+    if company.functional_currency_code != "TWD":
+        raise DomainValidationError(
+            f"Taiwan 401 tax declaration requires functional_currency_code 'TWD' "
+            f"(got {company.functional_currency_code!r})"
+        )
     ban = override_ban or cfg.seller_tax_id
     if ban is None:
-        company = await masterdata_service.get_company_snapshot_unchecked(session, company_id)
         ban = _extract_valid_ban(company.custom_data)
     if ban is None:
         ban = "00000000"

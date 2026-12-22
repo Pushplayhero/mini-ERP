@@ -461,6 +461,17 @@ events.subscribe(
     ledger_posting.make_posting_handler(receivables_events.RECEIVABLES_PAYMENT_VOIDED_EVENT_TYPE),
 )
 
+events.register_event(
+    receivables_events.RECEIVABLES_FX_REALIZED_POSTED_EVENT_TYPE,
+    ledger_posting.RealizedFxPostedPayload,
+)
+events.subscribe(
+    receivables_events.RECEIVABLES_FX_REALIZED_POSTED_EVENT_TYPE,
+    ledger_posting.make_posting_handler(
+        receivables_events.RECEIVABLES_FX_REALIZED_POSTED_EVENT_TYPE
+    ),
+)
+
 # ADR-014 (Phase 3 Week 14): purchase order confirmation and goods receipt.
 # Deterministic order for purchase.goods_received: inventory intake MUST run
 # before ledger's GR/IR accrual posting ("move the goods, then account for them").
@@ -520,6 +531,15 @@ events.register_event(
 events.subscribe(
     payables_events.PAYABLES_PAYMENT_VOIDED_EVENT_TYPE,
     ledger_posting.make_posting_handler(payables_events.PAYABLES_PAYMENT_VOIDED_EVENT_TYPE),
+)
+
+events.register_event(
+    payables_events.PAYABLES_FX_REALIZED_POSTED_EVENT_TYPE,
+    ledger_posting.RealizedFxPostedPayload,
+)
+events.subscribe(
+    payables_events.PAYABLES_FX_REALIZED_POSTED_EVENT_TYPE,
+    ledger_posting.make_posting_handler(payables_events.PAYABLES_FX_REALIZED_POSTED_EVENT_TYPE),
 )
 
 # ADR-016 (Phase 3 Week 16): costing adjustments (Landed Cost, PPV, Revaluation).

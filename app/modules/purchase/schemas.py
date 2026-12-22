@@ -12,7 +12,7 @@ at `confirm_order` time. Manual `unit_cost` overrides are preserved across confi
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any
 
@@ -21,10 +21,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.modules.purchase.models import PurchaseOrderStatus
 
 _MONEY_QUANTUM = Decimal("0.000001")  # NUMERIC(20, 6)
+_RATE_QUANTUM = Decimal("0.0000000001")  # NUMERIC(20, 10)
 
 
 def _round_half_even_6dp(value: Decimal) -> Decimal:
     return value.quantize(_MONEY_QUANTUM, rounding=ROUND_HALF_EVEN)
+
+
+def _round_half_even_10dp(value: Decimal) -> Decimal:
+    return value.quantize(_RATE_QUANTUM, rounding=ROUND_HALF_EVEN)
 
 
 class PurchaseOrderLineCreate(BaseModel):
@@ -75,6 +80,23 @@ class PurchaseOrderUpdate(BaseModel):
     custom_data: dict[str, Any] | None = None
 
 
+class PurchaseOrderReceiveRequest(BaseModel):
+    """Optional FX override snapshot when receiving a foreign-currency PO (ADR-021)."""
+
+    exchange_rate: Decimal | None = Field(default=None, gt=0)
+    rate_date: date | None = None
+
+    @field_validator("exchange_rate")
+    @classmethod
+    def _round_exchange_rate(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        rounded = _round_half_even_10dp(value)
+        if rounded <= 0:
+            raise ValueError("exchange_rate must be > 0 after rounding to 10 decimal places")
+        return rounded
+
+
 class PurchaseOrderRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -90,6 +112,9 @@ class PurchaseOrderRead(BaseModel):
     confirmed_at: datetime | None
     cancelled_at: datetime | None
     received_at: datetime | None
+    received_exchange_rate: Decimal | None
+    received_rate_date: date | None
+    received_functional_total: Decimal | None
     custom_data: dict[str, Any]
     created_at: datetime
     updated_at: datetime

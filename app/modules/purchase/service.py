@@ -25,6 +25,12 @@ from app.core import events, hooks
 from app.core.authorization import require_permission
 from app.core.customfields import CustomFieldEntityType, validate_and_normalize_custom_data
 from app.core.exceptions import ConflictError, DomainValidationError, NotFoundError
+from app.core.fx import (
+    ONE_RATE,
+    convert_to_functional,
+    get_company_functional_currency,
+    resolve_exchange_rate,
+)
 from app.core.hooks import HookContext
 from app.core.tenancy import require_current_company_id
 from app.core.workflow import (
@@ -332,12 +338,23 @@ async def confirm_order(session: AsyncSession, order_id: uuid.UUID) -> PurchaseO
     )
     await hooks.run(PURCHASE_ORDER_VALIDATE_CONFIRM, session, context)
 
+    fn_currency = await get_company_functional_currency(session, company_id)
+    approval_amount = order.total
+    if order.currency_code != fn_currency:
+        fx = await resolve_exchange_rate(
+            session,
+            from_currency=order.currency_code,
+            to_currency=fn_currency,
+            as_of_date=datetime.now(timezone.utc).date(),  # noqa: UP017
+        )
+        approval_amount = convert_to_functional(order.total, fx.rate)
+
     await verify_workflow_approval(
         session,
         entity_type=WorkflowEntityType.PURCHASE_ORDER,
         entity_id=order.id,
         transition=WorkflowTransition.CONFIRM,
-        amount=order.total,
+        amount=approval_amount,
     )
 
     order.status = PurchaseOrderStatus.CONFIRMED
@@ -359,8 +376,14 @@ async def confirm_order(session: AsyncSession, order_id: uuid.UUID) -> PurchaseO
     return order
 
 
-async def receive_order(session: AsyncSession, order_id: uuid.UUID) -> PurchaseOrder:
-    """Flush-only state transition: confirmed -> received."""
+async def receive_order(
+    session: AsyncSession,
+    order_id: uuid.UUID,
+    *,
+    exchange_rate: Decimal | None = None,
+    rate_date: date | None = None,
+) -> PurchaseOrder:
+    """Flush-only state transition: confirmed -> received (FX-aware GR/IR accrual)."""
     require_permission("purchase.order.receive")
     company_id = require_current_company_id()
     result = await session.execute(
@@ -378,20 +401,45 @@ async def receive_order(session: AsyncSession, order_id: uuid.UUID) -> PurchaseO
             "cannot receive"
         )
 
+    received_at = datetime.now(timezone.utc)  # noqa: UP017
+    fn_currency = await get_company_functional_currency(session, company_id)
+    resolved_fx = await resolve_exchange_rate(
+        session,
+        from_currency=order.currency_code,
+        to_currency=fn_currency,
+        as_of_date=rate_date or received_at.date(),
+        explicit_rate=exchange_rate,
+        explicit_rate_date=rate_date,
+    )
+
+    txn_total = _round_half_even_6dp(sum((line.amount for line in order.lines), Decimal("0")))
+    if order.currency_code == fn_currency:
+        func_total = txn_total
+    else:
+        func_total = convert_to_functional(txn_total, resolved_fx.rate)
+
     lines_payload: list[dict[str, Any]] = []
-    total_cost = Decimal("0")
-    for line in order.lines:
-        total_cost += line.amount
+    allocated_func = Decimal("0")
+    line_count = len(order.lines)
+    for idx, line in enumerate(order.lines, start=1):
+        if order.currency_code == fn_currency:
+            line_func_cost = _round_half_even_6dp(line.amount)
+            line_func_unit_cost = _round_half_even_6dp(line.unit_cost)
+        elif idx == line_count:
+            line_func_cost = _round_half_even_6dp(func_total - allocated_func)
+            line_func_unit_cost = _round_half_even_6dp(line_func_cost / line.qty)
+        else:
+            line_func_cost = convert_to_functional(line.amount, resolved_fx.rate)
+            line_func_unit_cost = _round_half_even_6dp(line_func_cost / line.qty)
+        allocated_func += line_func_cost
         lines_payload.append(
             {
                 "product_id": str(line.product_id),
                 "qty": str(line.qty),
-                "unit_cost": str(line.unit_cost),
+                "unit_cost": str(line_func_unit_cost),
+                "line_cost": str(line_func_cost),
             }
         )
-    total_cost = _round_half_even_6dp(total_cost)
-
-    received_at = datetime.now(timezone.utc)  # noqa: UP017
 
     await events.publish(
         session,
@@ -402,13 +450,24 @@ async def receive_order(session: AsyncSession, order_id: uuid.UUID) -> PurchaseO
             "order_no": order.order_no,
             "supplier_id": order.supplier_id,
             "lines": lines_payload,
-            "total_cost": str(total_cost),
+            "total_cost": str(func_total),
             "received_at": received_at.isoformat(),
+            "currency_code": order.currency_code,
+            "txn_total": str(txn_total),
+            "exchange_rate": str(
+                ONE_RATE if order.currency_code == fn_currency else resolved_fx.rate
+            ),
+            "rate_date": resolved_fx.rate_date.isoformat(),
         },
     )
 
     order.status = PurchaseOrderStatus.RECEIVED
     order.received_at = received_at
+    order.received_exchange_rate = (
+        ONE_RATE if order.currency_code == fn_currency else resolved_fx.rate
+    )
+    order.received_rate_date = resolved_fx.rate_date
+    order.received_functional_total = func_total
 
     await session.flush()
     return order

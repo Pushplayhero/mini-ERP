@@ -49,6 +49,18 @@ _EAS_EXACT: dict[str, StatementSlot] = {
     "5110": StatementSlot(
         "EAS-IS-5120", "進貨價格差異與調整", "Purchase Price Variance", "operating_costs", 225
     ),
+    "7130": StatementSlot(
+        "EAS-IS-7130", "已實現外幣兌換利益", "Realized FX Gain", "non_operating", 252
+    ),
+    "7135": StatementSlot(
+        "EAS-IS-7135", "未實現外幣兌換利益", "Unrealized FX Gain", "non_operating", 254
+    ),
+    "7530": StatementSlot(
+        "EAS-IS-7530", "已實現外幣兌換損失", "Realized FX Loss", "non_operating", 262
+    ),
+    "7535": StatementSlot(
+        "EAS-IS-7535", "未實現外幣兌換損失", "Unrealized FX Loss", "non_operating", 264
+    ),
 }
 
 _T_IFRS_EXACT: dict[str, StatementSlot] = {
@@ -86,6 +98,18 @@ _T_IFRS_EXACT: dict[str, StatementSlot] = {
     "5000": StatementSlot("TIFRS-IS-5000", "營業成本", "Operating Costs", "operating_costs", 220),
     "5110": StatementSlot(
         "TIFRS-IS-5110", "採購價格差異調整", "Purchase Price Variance", "operating_costs", 225
+    ),
+    "7130": StatementSlot(
+        "TIFRS-IS-7130", "已實現外幣兌換利益", "Realized FX Gain", "non_operating", 252
+    ),
+    "7135": StatementSlot(
+        "TIFRS-IS-7135", "未實現外幣兌換利益", "Unrealized FX Gain", "non_operating", 254
+    ),
+    "7530": StatementSlot(
+        "TIFRS-IS-7530", "已實現外幣兌換損失", "Realized FX Loss", "non_operating", 262
+    ),
+    "7535": StatementSlot(
+        "TIFRS-IS-7535", "未實現外幣兌換損失", "Unrealized FX Loss", "non_operating", 264
     ),
 }
 

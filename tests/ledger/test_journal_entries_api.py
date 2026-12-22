@@ -135,7 +135,7 @@ async def test_unsupported_currency_is_rejected_422(client: AsyncClient) -> None
     await create_period(client, company_id, 2026, 1)
 
     line = twd_line(cash, debit="100")
-    line["currency_code"] = "USD"
+    line["currency_code"] = "ZZZ"
     other_line = twd_line(revenue, credit="100")
 
     response = await client.post(

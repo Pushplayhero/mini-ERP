@@ -53,11 +53,19 @@ async def test_rebuild_ap_balances_repairs_corrupted_projections(
 
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("UPDATE vendor_bills SET settled_amount = 0, status = 'OPEN' WHERE id = :bid"),
+            text(
+                "UPDATE vendor_bills "
+                "SET settled_amount = 0, functional_settled_amount = 0, status = 'OPEN' "
+                "WHERE id = :bid"
+            ),
             {"bid": bill["id"]},
         )
         await conn.execute(
-            text("UPDATE vendor_payments SET allocated_amount = 0 WHERE id = :pid"),
+            text(
+                "UPDATE vendor_payments "
+                "SET allocated_amount = 0, functional_allocated_amount = 0 "
+                "WHERE id = :pid"
+            ),
             {"pid": payment["id"]},
         )
 

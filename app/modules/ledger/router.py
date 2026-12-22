@@ -16,10 +16,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.authorization import RequiresPermission
 from app.core.db import get_db_session
-from app.modules.ledger import service
+from app.modules.ledger import revaluation, service
 from app.modules.ledger.schemas import (
     AccountingPeriodCreate,
     AccountingPeriodRead,
+    FxRevaluationPreviewRead,
+    FxRevaluationPreviewRequest,
+    FxRevaluationRunCreate,
+    FxRevaluationRunRead,
     JournalEntryCreate,
     JournalEntryCreateRequest,
     JournalEntryRead,
@@ -144,3 +148,56 @@ async def get_trial_balance(
     session: DbSession, period_id: uuid.UUID | None = None
 ) -> list[TrialBalanceLine]:
     return await service.get_trial_balance(session, period_id=period_id)
+
+
+# ---------------------------------------------------------------------------
+# Period-end FX Revaluation (ADR-021 / Phase 5B)
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/fx-revaluations/preview",
+    response_model=FxRevaluationPreviewRead,
+    dependencies=[Depends(RequiresPermission("ledger.fx_revaluation.read"))],
+)
+async def preview_fx_revaluation(
+    payload: FxRevaluationPreviewRequest, session: DbSession
+) -> FxRevaluationPreviewRead:
+    return await revaluation.preview_fx_revaluation(
+        session,
+        period_id=payload.period_id,
+        as_of_date=payload.as_of_date,
+    )
+
+
+@router.post(
+    "/fx-revaluations",
+    response_model=FxRevaluationRunRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(RequiresPermission("ledger.fx_revaluation.run"))],
+)
+async def run_fx_revaluation(
+    payload: FxRevaluationRunCreate, session: DbSession
+) -> FxRevaluationRunRead:
+    run = await revaluation.run_fx_revaluation(session, payload)
+    return FxRevaluationRunRead.model_validate(run)
+
+
+@router.get(
+    "/fx-revaluations",
+    response_model=list[FxRevaluationRunRead],
+    dependencies=[Depends(RequiresPermission("ledger.fx_revaluation.read"))],
+)
+async def list_fx_revaluations(session: DbSession) -> list[FxRevaluationRunRead]:
+    runs = await revaluation.list_fx_revaluations(session)
+    return [FxRevaluationRunRead.model_validate(r) for r in runs]
+
+
+@router.get(
+    "/fx-revaluations/{run_id}",
+    response_model=FxRevaluationRunRead,
+    dependencies=[Depends(RequiresPermission("ledger.fx_revaluation.read"))],
+)
+async def get_fx_revaluation(run_id: uuid.UUID, session: DbSession) -> FxRevaluationRunRead:
+    run = await revaluation.get_fx_revaluation(session, run_id)
+    return FxRevaluationRunRead.model_validate(run)

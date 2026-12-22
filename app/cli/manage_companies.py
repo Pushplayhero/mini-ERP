@@ -86,7 +86,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--functional-currency",
         dest="functional_currency_code",
         default="TWD",
-        help="Company functional currency code (Phase 1 supports TWD only; default: TWD).",
+        help="Company functional currency code (must be an active currency; default: TWD).",
     )
     return parser.parse_args(effective_argv)
 

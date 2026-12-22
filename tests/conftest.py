@@ -302,6 +302,8 @@ ALL_ADMIN_PERMISSION_CODES: frozenset[str] = frozenset(
         "ledger.journal_entry.read",
         "ledger.journal_entry.reverse",
         "ledger.report.read",
+        "ledger.fx_revaluation.read",
+        "ledger.fx_revaluation.run",
         "inventory.adjustment.create",
         "inventory.summary.read",
         "inventory.move.read",

@@ -70,9 +70,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.events import EventHandler
 from app.core.exceptions import DomainValidationError
+from app.core.fx import get_company_functional_currency
 from app.core.tenancy import require_current_company_id
 from app.modules.ledger.schemas import JournalEntryCreate, JournalLineCreate
-from app.modules.ledger.service import FUNCTIONAL_CURRENCY, post_journal_entry
+from app.modules.ledger.service import post_journal_entry
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +141,10 @@ class AccountResolutionError(DomainValidationError):
 #   2000  Accounts Payable    (liability) -- payables bills/payments (Phase 3 / ADR-015)
 #   2110  Accrued Purchases   (liability) -- purchase.goods_received GR/IR clearing (ADR-014)
 #   5110  Purchase Price Variance (expense) -- costing PPV clearing & revaluation (ADR-016)
+#   7130  Realized FX Gain    (revenue)   -- realized exchange gains on AR/AP/GR-IR (ADR-021)
+#   7530  Realized FX Loss    (expense)   -- realized exchange losses on AR/AP/GR-IR (ADR-021)
+#   7135  Unrealized FX Gain  (revenue)   -- period-end FX revaluation gains (ADR-021)
+#   7535  Unrealized FX Loss  (expense)   -- period-end FX revaluation losses (ADR-021)
 # ---------------------------------------------------------------------------
 
 GOODS_SHIPPED_EVENT_TYPE = "sales.goods_shipped"
@@ -153,11 +158,13 @@ RECEIVABLES_INVOICE_ISSUED_EVENT_TYPE = "receivables.invoice_issued"
 RECEIVABLES_INVOICE_VOIDED_EVENT_TYPE = "receivables.invoice_voided"
 RECEIVABLES_PAYMENT_RECEIVED_EVENT_TYPE = "receivables.payment_received"
 RECEIVABLES_PAYMENT_VOIDED_EVENT_TYPE = "receivables.payment_voided"
+RECEIVABLES_FX_REALIZED_POSTED_EVENT_TYPE = "receivables.fx_realized_posted"
 
 PAYABLES_BILL_ISSUED_EVENT_TYPE = "payables.bill_issued"
 PAYABLES_BILL_VOIDED_EVENT_TYPE = "payables.bill_voided"
 PAYABLES_PAYMENT_ISSUED_EVENT_TYPE = "payables.payment_issued"
 PAYABLES_PAYMENT_VOIDED_EVENT_TYPE = "payables.payment_voided"
+PAYABLES_FX_REALIZED_POSTED_EVENT_TYPE = "payables.fx_realized_posted"
 
 COSTING_LANDED_COST_POSTED_EVENT_TYPE = "costing.landed_cost_posted"
 COSTING_LANDED_COST_VOIDED_EVENT_TYPE = "costing.landed_cost_voided"
@@ -203,15 +210,16 @@ class GoodsShippedPayload(BaseModel):
 
 
 class GoodsReceivedLine(BaseModel):
-    """One received PO line's cost detail for `purchase.goods_received` (ADR-014)."""
+    """One received PO line's cost detail for `purchase.goods_received` (ADR-014 / ADR-021)."""
 
     product_id: uuid.UUID
     qty: Decimal
     unit_cost: Decimal
+    line_cost: Decimal | None = None
 
 
 class GoodsReceivedPayload(BaseModel):
-    """Payload contract for `purchase.goods_received` (ADR-014)."""
+    """Payload contract for `purchase.goods_received` (ADR-014 / ADR-021)."""
 
     company_id: uuid.UUID
     source_id: uuid.UUID
@@ -220,6 +228,10 @@ class GoodsReceivedPayload(BaseModel):
     lines: list[GoodsReceivedLine]
     total_cost: Decimal
     received_at: datetime
+    currency_code: str | None = None
+    txn_total: Decimal | None = None
+    exchange_rate: Decimal = Decimal("1")
+    rate_date: date | None = None
 
 
 # ADR-008: receivables' four payload schemas. Defined here rather than in
@@ -249,6 +261,10 @@ class InvoiceIssuedPayload(BaseModel):
     order_id: uuid.UUID
     customer_id: uuid.UUID
     total: Decimal
+    currency_code: str | None = None
+    exchange_rate: Decimal = Decimal("1")
+    rate_date: date | None = None
+    functional_total: Decimal | None = None
 
 
 class InvoiceVoidedPayload(BaseModel):
@@ -257,6 +273,10 @@ class InvoiceVoidedPayload(BaseModel):
     event_date: date
     invoice_no: str
     total: Decimal
+    currency_code: str | None = None
+    exchange_rate: Decimal = Decimal("1")
+    rate_date: date | None = None
+    functional_total: Decimal | None = None
 
 
 class PaymentReceivedPayload(BaseModel):
@@ -266,6 +286,10 @@ class PaymentReceivedPayload(BaseModel):
     payment_no: str
     customer_id: uuid.UUID
     amount: Decimal
+    currency_code: str | None = None
+    exchange_rate: Decimal = Decimal("1")
+    rate_date: date | None = None
+    functional_amount: Decimal | None = None
 
 
 class PaymentVoidedPayload(BaseModel):
@@ -274,6 +298,10 @@ class PaymentVoidedPayload(BaseModel):
     event_date: date
     payment_no: str
     amount: Decimal
+    currency_code: str | None = None
+    exchange_rate: Decimal = Decimal("1")
+    rate_date: date | None = None
+    functional_amount: Decimal | None = None
 
 
 class VendorBillIssuedPayload(BaseModel):
@@ -284,6 +312,11 @@ class VendorBillIssuedPayload(BaseModel):
     order_id: uuid.UUID
     supplier_id: uuid.UUID
     total: Decimal
+    currency_code: str | None = None
+    exchange_rate: Decimal = Decimal("1")
+    rate_date: date | None = None
+    functional_total: Decimal | None = None
+    receipt_functional_total: Decimal | None = None
 
 
 class VendorBillVoidedPayload(BaseModel):
@@ -292,6 +325,11 @@ class VendorBillVoidedPayload(BaseModel):
     event_date: date
     bill_no: str
     total: Decimal
+    currency_code: str | None = None
+    exchange_rate: Decimal = Decimal("1")
+    rate_date: date | None = None
+    functional_total: Decimal | None = None
+    receipt_functional_total: Decimal | None = None
 
 
 class VendorPaymentIssuedPayload(BaseModel):
@@ -301,6 +339,10 @@ class VendorPaymentIssuedPayload(BaseModel):
     payment_no: str
     supplier_id: uuid.UUID
     amount: Decimal
+    currency_code: str | None = None
+    exchange_rate: Decimal = Decimal("1")
+    rate_date: date | None = None
+    functional_amount: Decimal | None = None
 
 
 class VendorPaymentVoidedPayload(BaseModel):
@@ -309,6 +351,22 @@ class VendorPaymentVoidedPayload(BaseModel):
     event_date: date
     payment_no: str
     amount: Decimal
+    currency_code: str | None = None
+    exchange_rate: Decimal = Decimal("1")
+    rate_date: date | None = None
+    functional_amount: Decimal | None = None
+
+
+class RealizedFxPostedPayload(BaseModel):
+    """Payload contract for realized FX gain/loss on AR/AP allocation (ADR-021)."""
+
+    company_id: uuid.UUID
+    source_id: uuid.UUID
+    event_date: date
+    payment_id: uuid.UUID
+    request_ref: str
+    currency_code: str
+    realized_fx_gain_loss: Decimal
 
 
 class CostAdjustmentPostingPayload(BaseModel):
@@ -501,30 +559,249 @@ def _is_source_conflict(exc: IntegrityError) -> bool:
     return "uq_journal_entries_source" in str(exc)
 
 
-def _line(account_id: uuid.UUID, *, debit: Decimal, credit: Decimal) -> JournalLineCreate:
+def _line(
+    account_id: uuid.UUID,
+    *,
+    debit: Decimal,
+    credit: Decimal,
+    currency_code: str,
+    txn_debit: Decimal | None = None,
+    txn_credit: Decimal | None = None,
+    exchange_rate: Decimal = Decimal("1"),
+    rate_date: date | None = None,
+) -> JournalLineCreate:
     return JournalLineCreate(
         account_id=account_id,
-        currency_code=FUNCTIONAL_CURRENCY,
-        txn_debit=debit,
-        txn_credit=credit,
+        currency_code=currency_code,
+        txn_debit=debit if txn_debit is None else txn_debit,
+        txn_credit=credit if txn_credit is None else txn_credit,
         debit=debit,
         credit=credit,
-        exchange_rate=Decimal("1"),
+        exchange_rate=exchange_rate,
+        rate_date=rate_date,
+    )
+
+
+async def _post_entry_idempotent(session: AsyncSession, data: JournalEntryCreate) -> None:
+    company_id = require_current_company_id()
+    try:
+        async with session.begin_nested():
+            await post_journal_entry(session, data)
+    except IntegrityError as exc:
+        if not _is_source_conflict(exc):
+            raise
+        logger.info(
+            "event %s source_id=%s already posted for company %s; skipping duplicate delivery",
+            data.source_type,
+            data.source_id,
+            company_id,
+        )
+
+
+async def _handle_realized_fx_event(
+    session: AsyncSession,
+    event_type: str,
+    payload: RealizedFxPostedPayload,
+    *,
+    control_code: str,
+) -> None:
+    amount = Decimal(str(payload.realized_fx_gain_loss))
+    if amount == 0:
+        logger.info(
+            "event %s source_id=%s has zero realized FX gain/loss; skipping journal entry",
+            event_type,
+            payload.source_id,
+        )
+        return
+    company_id = require_current_company_id()
+    functional_currency = await get_company_functional_currency(session, company_id)
+    abs_amt = abs(amount)
+    zero = Decimal("0")
+    if amount > 0:
+        debit_code, credit_code = control_code, "7130"
+    else:
+        debit_code, credit_code = "7530", control_code
+    account_ids = await _resolve_account_ids(session, company_id, {debit_code, credit_code})
+    lines = [
+        _line(
+            account_ids[debit_code],
+            debit=abs_amt,
+            credit=zero,
+            currency_code=functional_currency,
+            rate_date=payload.event_date,
+        ),
+        _line(
+            account_ids[credit_code],
+            debit=zero,
+            credit=abs_amt,
+            currency_code=functional_currency,
+            rate_date=payload.event_date,
+        ),
+    ]
+    await _post_entry_idempotent(
+        session,
+        JournalEntryCreate(
+            entry_date=payload.event_date,
+            source_type=event_type,
+            source_id=payload.source_id,
+            lines=lines,
+        ),
+    )
+
+
+async def _handle_vendor_bill_fx_event(
+    session: AsyncSession,
+    event_type: str,
+    payload_dict: dict[str, object],
+    *,
+    entry_date: date,
+    is_void: bool,
+) -> None:
+    company_id = require_current_company_id()
+    functional_currency = await get_company_functional_currency(session, company_id)
+    txn_total = Decimal(str(payload_dict["total"]))
+    bill_func = Decimal(
+        str(
+            payload_dict["functional_total"]
+            if payload_dict.get("functional_total") is not None
+            else txn_total
+        )
+    )
+    rcpt_func = Decimal(
+        str(
+            payload_dict["receipt_functional_total"]
+            if payload_dict.get("receipt_functional_total") is not None
+            else bill_func
+        )
+    )
+    if bill_func == 0 and rcpt_func == 0:
+        return
+
+    fx_diff = bill_func - rcpt_func
+    line_currency = str(payload_dict.get("currency_code") or functional_currency).strip().upper()
+    line_rate = Decimal(str(payload_dict.get("exchange_rate") or "1"))
+    line_rate_date_raw = payload_dict.get("rate_date")
+    line_rate_date = line_rate_date_raw if isinstance(line_rate_date_raw, date) else entry_date
+
+    needed_codes = {"2110", "2000"}
+    if fx_diff > 0:
+        needed_codes.add("7530")
+    elif fx_diff < 0:
+        needed_codes.add("7130")
+    account_ids = await _resolve_account_ids(session, company_id, needed_codes)
+    zero = Decimal("0")
+
+    lines: list[JournalLineCreate] = []
+    if not is_void:
+        # Clear 2110 at receipt functional cost
+        lines.append(
+            _line(
+                account_ids["2110"],
+                debit=rcpt_func,
+                credit=zero,
+                currency_code=functional_currency,
+                rate_date=line_rate_date,
+            )
+        )
+        # Recognize FX variance between receipt rate and bill rate
+        if fx_diff > 0:
+            lines.append(
+                _line(
+                    account_ids["7530"],
+                    debit=fx_diff,
+                    credit=zero,
+                    currency_code=functional_currency,
+                    rate_date=line_rate_date,
+                )
+            )
+        elif fx_diff < 0:
+            lines.append(
+                _line(
+                    account_ids["7130"],
+                    debit=zero,
+                    credit=abs(fx_diff),
+                    currency_code=functional_currency,
+                    rate_date=line_rate_date,
+                )
+            )
+        # Book 2000 AP in bill currency & functional total
+        lines.append(
+            _line(
+                account_ids["2000"],
+                debit=zero,
+                credit=bill_func,
+                currency_code=line_currency,
+                txn_debit=zero,
+                txn_credit=txn_total,
+                exchange_rate=line_rate,
+                rate_date=line_rate_date,
+            )
+        )
+    else:
+        lines.append(
+            _line(
+                account_ids["2000"],
+                debit=bill_func,
+                credit=zero,
+                currency_code=line_currency,
+                txn_debit=txn_total,
+                txn_credit=zero,
+                exchange_rate=line_rate,
+                rate_date=line_rate_date,
+            )
+        )
+        if fx_diff > 0:
+            lines.append(
+                _line(
+                    account_ids["7530"],
+                    debit=zero,
+                    credit=fx_diff,
+                    currency_code=functional_currency,
+                    rate_date=line_rate_date,
+                )
+            )
+        elif fx_diff < 0:
+            lines.append(
+                _line(
+                    account_ids["7130"],
+                    debit=abs(fx_diff),
+                    credit=zero,
+                    currency_code=functional_currency,
+                    rate_date=line_rate_date,
+                )
+            )
+        lines.append(
+            _line(
+                account_ids["2110"],
+                debit=zero,
+                credit=rcpt_func,
+                currency_code=functional_currency,
+                rate_date=line_rate_date,
+            )
+        )
+
+    await _post_entry_idempotent(
+        session,
+        JournalEntryCreate(
+            entry_date=entry_date,
+            source_type=event_type,
+            source_id=payload_dict.get("source_id"),
+            lines=lines,
+        ),
     )
 
 
 async def handle_posting_event(session: AsyncSession, event_type: str, payload: BaseModel) -> None:
-    """Turn one event into (at most) one balanced journal entry.
+    """Turn one event into (at most) one balanced journal entry (ADR-003 / ADR-021)."""
+    if event_type == RECEIVABLES_FX_REALIZED_POSTED_EVENT_TYPE:
+        assert isinstance(payload, RealizedFxPostedPayload)
+        await _handle_realized_fx_event(session, event_type, payload, control_code="1100")
+        return
+    if event_type == PAYABLES_FX_REALIZED_POSTED_EVENT_TYPE:
+        assert isinstance(payload, RealizedFxPostedPayload)
+        await _handle_realized_fx_event(session, event_type, payload, control_code="2000")
+        return
 
-    Normative flow (ADR-003 "Posting flow"): rule lookup -> zero-cost skip
-    check (ADR-007 Decision 3, new this week) -> per-company account
-    resolution -> build lines -> `post_journal_entry` inside a `SAVEPOINT`
-    (R2) -> a duplicate `(company_id, source_type, source_id)` hits
-    `uq_journal_entries_source` and no-ops (only the savepoint rolls back);
-    any other failure propagates and aborts the caller's whole transaction
-    (rule/account resolution failures never even reach the savepoint —
-    nothing has been written yet at that point).
-    """
     rules = POSTING_RULES.get(event_type)
     if not rules:
         raise PostingRuleNotFoundError(
@@ -535,18 +812,24 @@ async def handle_posting_event(session: AsyncSession, event_type: str, payload: 
     company_id = require_current_company_id()
     payload_dict = payload.model_dump()
 
-    # Zero-cost skip (ADR-007 Decision 3): computed *before* touching
-    # accounts or the DB at all. If every rule's amount for this event is
-    # zero (e.g. a shipment of products that all have `standard_cost=0`),
-    # there is nothing of value to post — a zero-amount journal line would
-    # (correctly) be rejected by `ledger.service._validate_lines`'s own
-    # "must have a nonzero debit or credit" rule, so attempting the entry
-    # would just trade a legitimate no-op for a confusing 422. This check
-    # deliberately precedes `_resolve_account_ids` too: a company whose
-    # shipments always net to zero cost should not be required to have the
-    # standard chart of accounts seeded just to ship. The stock still
-    # moves — this function is never in that transaction's path at all
-    # for the inventory side; only the journal-entry half is skipped.
+    entry_date = payload_dict.get("event_date")
+    if entry_date is None:
+        occurred_at_dt = payload_dict.get("shipped_at") or payload_dict.get("received_at")
+        if isinstance(occurred_at_dt, datetime):
+            entry_date = occurred_at_dt.date()
+    if entry_date is None:
+        entry_date = date.today()
+
+    if event_type in (PAYABLES_BILL_ISSUED_EVENT_TYPE, PAYABLES_BILL_VOIDED_EVENT_TYPE):
+        await _handle_vendor_bill_fx_event(
+            session,
+            event_type,
+            payload_dict,
+            entry_date=entry_date,
+            is_void=(event_type == PAYABLES_BILL_VOIDED_EVENT_TYPE),
+        )
+        return
+
     amounts = {rule.amount_field: Decimal(str(payload_dict[rule.amount_field])) for rule in rules}
     if all(amount == 0 for amount in amounts.values()):
         logger.info(
@@ -558,53 +841,89 @@ async def handle_posting_event(session: AsyncSession, event_type: str, payload: 
         )
         return
 
+    functional_currency = await get_company_functional_currency(session, company_id)
+
     codes = {code for rule in rules for code in (rule.debit_account_code, rule.credit_account_code)}
     account_ids = await _resolve_account_ids(session, company_id, codes)
+
+    line_currency = str(payload_dict.get("currency_code") or functional_currency).strip().upper()
+    line_rate = Decimal(str(payload_dict.get("exchange_rate") or "1"))
+    line_rate_date_raw = payload_dict.get("rate_date")
+    line_rate_date = line_rate_date_raw if isinstance(line_rate_date_raw, date) else entry_date
 
     lines: list[JournalLineCreate] = []
     zero = Decimal("0")
     for rule in rules:
-        amount = amounts[rule.amount_field]
+        txn_amount = amounts[rule.amount_field]
         debit_account_id = account_ids[rule.debit_account_code]
         credit_account_id = account_ids[rule.credit_account_code]
-        lines.append(_line(debit_account_id, debit=amount, credit=zero))
-        lines.append(_line(credit_account_id, debit=zero, credit=amount))
 
-    # `entry_date` resolution stays generic across future event types: a
-    # payload may carry an explicit `event_date` (the original
-    # self-validation event's shape); `sales.goods_shipped` instead carries
-    # `shipped_at` (a full timestamp — the actual business moment goods
-    # left), which is more accurate than defaulting to "today" whenever it
-    # is present. Only falls all the way back to `date.today()` for a
-    # payload shape that supplies neither.
-    entry_date = payload_dict.get("event_date")
-    if entry_date is None:
-        occurred_at_dt = payload_dict.get("shipped_at") or payload_dict.get("received_at")
-        if isinstance(occurred_at_dt, datetime):
-            entry_date = occurred_at_dt.date()
-    if entry_date is None:
-        entry_date = date.today()
-    source_id = payload_dict.get("source_id")
+        if event_type == GOODS_RECEIVED_EVENT_TYPE:
+            # 1300 Inventory carries functional total_cost; 2110 carries PO currency snapshot.
+            gr_txn = (
+                Decimal(str(payload_dict["txn_total"]))
+                if payload_dict.get("txn_total") is not None
+                else txn_amount
+            )
+            lines.append(
+                _line(
+                    debit_account_id,
+                    debit=txn_amount,
+                    credit=zero,
+                    currency_code=functional_currency,
+                    rate_date=line_rate_date,
+                )
+            )
+            lines.append(
+                _line(
+                    credit_account_id,
+                    debit=zero,
+                    credit=txn_amount,
+                    currency_code=line_currency,
+                    txn_debit=zero,
+                    txn_credit=gr_txn,
+                    exchange_rate=line_rate,
+                    rate_date=line_rate_date,
+                )
+            )
+            continue
+
+        func_override = payload_dict.get("functional_total") or payload_dict.get(
+            "functional_amount"
+        )
+        func_amount = Decimal(str(func_override)) if func_override is not None else txn_amount
+        lines.append(
+            _line(
+                debit_account_id,
+                debit=func_amount,
+                credit=zero,
+                currency_code=line_currency,
+                txn_debit=txn_amount,
+                txn_credit=zero,
+                exchange_rate=line_rate,
+                rate_date=line_rate_date,
+            )
+        )
+        lines.append(
+            _line(
+                credit_account_id,
+                debit=zero,
+                credit=func_amount,
+                currency_code=line_currency,
+                txn_debit=zero,
+                txn_credit=txn_amount,
+                exchange_rate=line_rate,
+                rate_date=line_rate_date,
+            )
+        )
 
     data = JournalEntryCreate(
         entry_date=entry_date,
         source_type=event_type,
-        source_id=source_id,
+        source_id=payload_dict.get("source_id"),
         lines=lines,
     )
-
-    try:
-        async with session.begin_nested():
-            await post_journal_entry(session, data)
-    except IntegrityError as exc:
-        if not _is_source_conflict(exc):
-            raise
-        logger.info(
-            "event %s source_id=%s already posted for company %s; skipping duplicate delivery",
-            event_type,
-            source_id,
-            company_id,
-        )
+    await _post_entry_idempotent(session, data)
 
 
 def make_posting_handler(event_type: str) -> EventHandler:

@@ -16,6 +16,7 @@ from app.modules.purchase import service
 from app.modules.purchase.schemas import (
     PurchaseOrderCreate,
     PurchaseOrderRead,
+    PurchaseOrderReceiveRequest,
     PurchaseOrderUpdate,
 )
 
@@ -102,9 +103,18 @@ async def cancel_purchase_order(order_id: uuid.UUID, session: DbSession) -> Purc
     response_model=PurchaseOrderRead,
     dependencies=[Depends(RequiresPermission("purchase.order.receive"))],
 )
-async def receive_purchase_order(order_id: uuid.UUID, session: DbSession) -> PurchaseOrderRead:
+async def receive_purchase_order(
+    order_id: uuid.UUID,
+    session: DbSession,
+    payload: PurchaseOrderReceiveRequest | None = None,
+) -> PurchaseOrderRead:
     try:
-        await service.receive_order(session, order_id)
+        await service.receive_order(
+            session,
+            order_id,
+            exchange_rate=payload.exchange_rate if payload is not None else None,
+            rate_date=payload.rate_date if payload is not None else None,
+        )
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()

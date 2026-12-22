@@ -54,6 +54,11 @@ from app.core import events, hooks
 from app.core.authorization import require_permission
 from app.core.customfields import CustomFieldEntityType, validate_and_normalize_custom_data
 from app.core.exceptions import ConflictError, DomainValidationError, NotFoundError
+from app.core.fx import (
+    convert_to_functional,
+    get_company_functional_currency,
+    resolve_exchange_rate,
+)
 from app.core.hooks import HookContext
 from app.core.tenancy import require_current_company_id
 from app.core.workflow import (
@@ -439,12 +444,23 @@ async def confirm_order(session: AsyncSession, order_id: uuid.UUID) -> SalesOrde
     )
     await hooks.run(SALES_ORDER_VALIDATE_CONFIRM, session, context)
 
+    fn_currency = await get_company_functional_currency(session, company_id)
+    approval_amount = order.total
+    if order.currency_code != fn_currency:
+        fx = await resolve_exchange_rate(
+            session,
+            from_currency=order.currency_code,
+            to_currency=fn_currency,
+            as_of_date=date.today(),
+        )
+        approval_amount = convert_to_functional(order.total, fx.rate)
+
     await verify_workflow_approval(
         session,
         entity_type=WorkflowEntityType.SALES_ORDER,
         entity_id=order.id,
         transition=WorkflowTransition.CONFIRM,
-        amount=order.total,
+        amount=approval_amount,
     )
 
     order.status = SalesOrderStatus.CONFIRMED

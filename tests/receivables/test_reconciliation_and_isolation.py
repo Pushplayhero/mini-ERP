@@ -139,11 +139,22 @@ async def test_replay_of_duplicate_invoice_issued_posts_once(
 
 
 @pytest.mark.asyncio
-async def test_non_twd_customer_creation_is_rejected(client: AsyncClient) -> None:
+async def test_unregistered_currency_customer_creation_is_rejected(client: AsyncClient) -> None:
     from tests.sales._helpers import create_company
 
     company_id = await create_company(client, "REC3")
     resp = await client.post(
+        "/api/v1/customers",
+        json={
+            "code": "REC3ZZZ",
+            "name": "Unknown currency customer",
+            "currency_code": "ZZZ",
+        },
+        headers=company_headers(company_id),
+    )
+    assert resp.status_code == 422, resp.text
+
+    usd_resp = await client.post(
         "/api/v1/customers",
         json={
             "code": "REC3USD",
@@ -152,7 +163,8 @@ async def test_non_twd_customer_creation_is_rejected(client: AsyncClient) -> Non
         },
         headers=company_headers(company_id),
     )
-    assert resp.status_code == 422, resp.text
+    assert usd_resp.status_code == 201, usd_resp.text
+    assert usd_resp.json()["currency_code"] == "USD"
 
 
 # ---------------------------------------------------------------------------

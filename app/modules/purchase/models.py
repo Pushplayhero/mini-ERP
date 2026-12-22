@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import enum
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
@@ -25,6 +25,7 @@ from sqlalchemy import (
 )
 from sqlalchemy import (
     CheckConstraint,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -41,6 +42,7 @@ from app.core.db import Base, CustomDataMixin, TimestampAuditMixin
 from app.core.tenancy import TenantScopedMixin
 
 AMOUNT = Numeric(20, 6)
+RATE = Numeric(20, 10)
 
 
 class PurchaseOrderStatus(str, enum.Enum):
@@ -78,6 +80,14 @@ class PurchaseOrder(Base, TenantScopedMixin, TimestampAuditMixin, CustomDataMixi
             "status::text != 'RECEIVED' OR received_at IS NOT NULL",
             name="ck_purchase_orders_received_has_received_at",
         ),
+        CheckConstraint(
+            "status::text != 'RECEIVED' OR ("
+            "received_exchange_rate IS NOT NULL AND received_exchange_rate > 0 "
+            "AND received_rate_date IS NOT NULL "
+            "AND received_functional_total IS NOT NULL AND received_functional_total >= 0"
+            ")",
+            name="ck_purchase_orders_received_fx_snapshot",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -101,6 +111,9 @@ class PurchaseOrder(Base, TenantScopedMixin, TimestampAuditMixin, CustomDataMixi
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    received_exchange_rate: Mapped[Decimal | None] = mapped_column(RATE, nullable=True)
+    received_rate_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    received_functional_total: Mapped[Decimal | None] = mapped_column(AMOUNT, nullable=True)
 
     lines: Mapped[list[PurchaseOrderLine]] = relationship(
         back_populates="order", order_by="PurchaseOrderLine.line_no", cascade="all, delete-orphan"

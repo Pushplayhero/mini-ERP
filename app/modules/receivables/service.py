@@ -55,6 +55,15 @@ from app.core import events, hooks
 from app.core.authorization import require_permission
 from app.core.customfields import CustomFieldEntityType, validate_and_normalize_custom_data
 from app.core.exceptions import ConflictError, DomainValidationError, NotFoundError
+from app.core.fx import (
+    ONE_RATE,
+    allocate_functional_amount,
+    company_functional_currency_subquery,
+    convert_to_functional,
+    get_company_functional_currency,
+    resolve_exchange_rate,
+    round_half_even_6dp,
+)
 from app.core.hooks import HookContext
 from app.core.tenancy import require_current_company_id
 from app.core.workflow import (
@@ -63,6 +72,7 @@ from app.core.workflow import (
     verify_workflow_approval,
 )
 from app.modules.receivables.events import (
+    RECEIVABLES_FX_REALIZED_POSTED_EVENT_TYPE,
     RECEIVABLES_INVOICE_ISSUED_EVENT_TYPE,
     RECEIVABLES_INVOICE_VOIDED_EVENT_TYPE,
     RECEIVABLES_PAYMENT_RECEIVED_EVENT_TYPE,
@@ -91,20 +101,6 @@ from app.modules.receivables.schemas import (
 RECEIVABLES_INVOICE_VALIDATE_VOID = "receivables.invoice.validate_void"
 hooks.define_hook_point(RECEIVABLES_INVOICE_VALIDATE_VOID, "1.0.0")
 
-# ADR-008 R12: Phase 1 is TWD-only in practice, same hard constraint
-# `ledger.service.FUNCTIONAL_CURRENCY` enforces — duplicated here (not
-# imported: this module must never import `app.modules.ledger`) as the
-# defense-in-depth half of R12; `masterdata.schemas.CustomerCreate/Update`
-# is the primary enforcement point.
-_PHASE_1_CURRENCY = "TWD"
-
-# NUMERIC(20,6) formatting for freshly-constructed (not-yet-DB-round-tripped)
-# money fields: a bare `Decimal("0")` serializes as `"0"`, not `"0.000000"`
-# — cosmetically inconsistent with every other money field in this API,
-# which always shows 6 decimal places once it has passed through a
-# NUMERIC(20,6) column (or this module's own round-half-even schema
-# validators). Used everywhere a zero `Decimal` is constructed directly in
-# Python rather than read back from the DB.
 _ZERO = Decimal("0.000000")
 
 _SALES_ORDERS = sa_table(
@@ -277,21 +273,11 @@ async def create_invoice(session: AsyncSession, data: InvoiceCreate) -> Invoice:
             "(ADR-008 Decision 1)"
         )
 
-    # R12 defense in depth: the primary enforcement point is
-    # `masterdata.schemas.CustomerCreate/Update`'s validator; this is a
-    # second, independent check against whatever the order/customer
-    # actually carry, so a pre-R12 customer (or any bypass writer) still
-    # cannot reach receivables' posting path with a non-TWD amount.
-    if order.currency_code != _PHASE_1_CURRENCY:
-        raise DomainValidationError(
-            f"SalesOrder {data.order_id} is denominated in {order.currency_code!r}, not "
-            f"{_PHASE_1_CURRENCY!r} — receivables is TWD-only in Phase 1 (ADR-008 R12)"
-        )
     customer = await _fetch_customer(session, company_id, order.customer_id)
-    if customer.currency_code != _PHASE_1_CURRENCY:
+    if order.currency_code != customer.currency_code:
         raise DomainValidationError(
-            f"Customer {order.customer_id} is denominated in {customer.currency_code!r}, not "
-            f"{_PHASE_1_CURRENCY!r} — receivables is TWD-only in Phase 1 (ADR-008 R12)"
+            f"SalesOrder {data.order_id} currency ({order.currency_code!r}) does not match "
+            f"customer {order.customer_id} currency ({customer.currency_code!r})"
         )
 
     order_shipped_at: datetime = order.shipped_at
@@ -307,6 +293,22 @@ async def create_invoice(session: AsyncSession, data: InvoiceCreate) -> Invoice:
         raise DomainValidationError(
             f"due_date {due_date} cannot precede invoice_date {invoice_date}"
         )
+
+    fn_currency = await get_company_functional_currency(session, company_id)
+    resolved_fx = await resolve_exchange_rate(
+        session,
+        from_currency=order.currency_code,
+        to_currency=fn_currency,
+        as_of_date=data.rate_date or invoice_date,
+        explicit_rate=data.exchange_rate,
+        explicit_rate_date=data.rate_date,
+    )
+    eff_rate = ONE_RATE if order.currency_code == fn_currency else resolved_fx.rate
+    functional_total = (
+        round_half_even_6dp(order.total)
+        if order.currency_code == fn_currency
+        else convert_to_functional(order.total, eff_rate)
+    )
 
     normalized_custom_data = await validate_and_normalize_custom_data(
         session,
@@ -329,6 +331,10 @@ async def create_invoice(session: AsyncSession, data: InvoiceCreate) -> Invoice:
         due_date=due_date,
         total=order.total,
         settled_amount=_ZERO,
+        exchange_rate=eff_rate,
+        rate_date=resolved_fx.rate_date,
+        functional_total=functional_total,
+        functional_settled_amount=_ZERO,
         snapshot_customer_code=order.snapshot_customer_code,
         snapshot_customer_name=order.snapshot_customer_name,
         custom_data=normalized_custom_data,
@@ -351,6 +357,10 @@ async def create_invoice(session: AsyncSession, data: InvoiceCreate) -> Invoice:
             "order_id": order.id,
             "customer_id": order.customer_id,
             "total": order.total,
+            "currency_code": invoice.currency_code,
+            "exchange_rate": eff_rate,
+            "rate_date": resolved_fx.rate_date,
+            "functional_total": functional_total,
         },
     )
 
@@ -421,7 +431,7 @@ async def void_invoice(session: AsyncSession, invoice_id: uuid.UUID) -> Invoice:
         entity_type=WorkflowEntityType.INVOICE,
         entity_id=invoice.id,
         transition=WorkflowTransition.VOID,
-        amount=invoice.total,
+        amount=invoice.functional_total,
     )
 
     invoice.status = InvoiceStatus.VOIDED
@@ -436,6 +446,10 @@ async def void_invoice(session: AsyncSession, invoice_id: uuid.UUID) -> Invoice:
             "event_date": invoice.voided_at.date(),
             "invoice_no": invoice.invoice_no,
             "total": invoice.total,
+            "currency_code": invoice.currency_code,
+            "exchange_rate": invoice.exchange_rate,
+            "rate_date": invoice.rate_date,
+            "functional_total": invoice.functional_total,
         },
     )
 
@@ -459,11 +473,6 @@ async def create_payment(session: AsyncSession, data: PaymentCreate) -> Payment:
     require_permission("receivables.payment.create")
     company_id = require_current_company_id()
     customer = await _fetch_customer(session, company_id, data.customer_id)
-    if customer.currency_code != _PHASE_1_CURRENCY:
-        raise DomainValidationError(
-            f"Customer {data.customer_id} is denominated in {customer.currency_code!r}, not "
-            f"{_PHASE_1_CURRENCY!r} — receivables is TWD-only in Phase 1 (ADR-008 R12)"
-        )
 
     normalized_custom_data = await validate_and_normalize_custom_data(
         session,
@@ -473,6 +482,21 @@ async def create_payment(session: AsyncSession, data: PaymentCreate) -> Payment:
     )
 
     received_at = data.received_at or datetime.now(timezone.utc)  # noqa: UP017
+    fn_currency = await get_company_functional_currency(session, company_id)
+    resolved_fx = await resolve_exchange_rate(
+        session,
+        from_currency=customer.currency_code,
+        to_currency=fn_currency,
+        as_of_date=data.rate_date or received_at.date(),
+        explicit_rate=data.exchange_rate,
+        explicit_rate_date=data.rate_date,
+    )
+    eff_rate = ONE_RATE if customer.currency_code == fn_currency else resolved_fx.rate
+    functional_amount = (
+        round_half_even_6dp(data.amount)
+        if customer.currency_code == fn_currency
+        else convert_to_functional(data.amount, eff_rate)
+    )
     payment_no = await _allocate_doc_no(session, company_id, received_at.year, "payment")
 
     payment = Payment(
@@ -481,9 +505,13 @@ async def create_payment(session: AsyncSession, data: PaymentCreate) -> Payment:
         customer_id=data.customer_id,
         status=PaymentStatus.RECEIVED,
         external_ref=data.external_ref,
-        currency_code=_PHASE_1_CURRENCY,
+        currency_code=customer.currency_code,
         amount=data.amount,
         allocated_amount=_ZERO,
+        exchange_rate=eff_rate,
+        rate_date=resolved_fx.rate_date,
+        functional_amount=functional_amount,
+        functional_allocated_amount=_ZERO,
         received_at=received_at,
         custom_data=normalized_custom_data,
     )
@@ -500,19 +528,23 @@ async def create_payment(session: AsyncSession, data: PaymentCreate) -> Payment:
             "payment_no": payment_no,
             "customer_id": data.customer_id,
             "amount": data.amount,
+            "currency_code": payment.currency_code,
+            "exchange_rate": eff_rate,
+            "rate_date": resolved_fx.rate_date,
+            "functional_amount": functional_amount,
         },
     )
     await session.flush()
 
     if data.allocations:
-        # Inline batch inherits the payment's own `external_ref` as its
-        # allocation-command `request_ref` (documented in
-        # `PaymentCreate.allocations`'s docstring) — a retried
-        # `POST /payments` (same external_ref, same body) therefore never
-        # reaches this far anyway (it 409s at the payment insert above),
-        # so this call only ever runs once per genuinely new payment.
         require_permission("receivables.payment.allocate")
-        await allocate_payment_core(session, payment.id, data.external_ref, data.allocations)
+        await allocate_payment_core(
+            session,
+            payment.id,
+            data.external_ref,
+            data.allocations,
+            allocation_date=data.allocation_date,
+        )
 
     await session.flush()
     return payment
@@ -586,7 +618,7 @@ async def void_payment(session: AsyncSession, payment_id: uuid.UUID) -> Payment:
         entity_type=WorkflowEntityType.PAYMENT,
         entity_id=payment.id,
         transition=WorkflowTransition.VOID,
-        amount=payment.amount,
+        amount=payment.functional_amount,
     )
 
     company_id = require_current_company_id()
@@ -602,6 +634,10 @@ async def void_payment(session: AsyncSession, payment_id: uuid.UUID) -> Payment:
             "event_date": payment.voided_at.date(),
             "payment_no": payment.payment_no,
             "amount": payment.amount,
+            "currency_code": payment.currency_code,
+            "exchange_rate": payment.exchange_rate,
+            "rate_date": payment.rate_date,
+            "functional_amount": payment.functional_amount,
         },
     )
 
@@ -614,17 +650,93 @@ async def void_payment(session: AsyncSession, payment_id: uuid.UUID) -> Payment:
 # ---------------------------------------------------------------------------
 
 
-def _fingerprint_allocations(allocations: Sequence[PaymentAllocationIn]) -> str:
-    """Deterministic hash of a normalized `{invoice_id, amount}` set (R14).
-
-    Order-independent (sorted before hashing) so the same logical command
-    submitted with its lines in a different order still fingerprints
-    identically — an exact retry must be recognized as such regardless of
-    line ordering.
-    """
+def _fingerprint_allocations(
+    allocations: Sequence[PaymentAllocationIn],
+    *,
+    allocation_date: date | None = None,
+) -> str:
+    """Deterministic hash of a normalized `{invoice_id, amount}` set (R14 / ADR-021)."""
     normalized = sorted((str(a.invoice_id), str(a.amount)) for a in allocations)
     raw = "|".join(f"{invoice_id}:{amount}" for invoice_id, amount in normalized)
+    if allocation_date is not None:
+        raw = f"date={allocation_date.isoformat()}|{raw}"
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _resolve_effective_allocation_date(
+    payment: Payment,
+    invoices_by_id: dict[uuid.UUID, Invoice],
+    allocation_date: date | None,
+) -> date:
+    pay_date = payment.received_at.astimezone(timezone.utc).date()  # noqa: UP017
+    min_alloc_date = max([pay_date, *(inv.invoice_date for inv in invoices_by_id.values())])
+    if allocation_date is not None:
+        if allocation_date < min_alloc_date:
+            raise DomainValidationError(
+                f"allocation_date {allocation_date} cannot precede latest document date "
+                f"{min_alloc_date}"
+            )
+        return allocation_date
+    return max(min_alloc_date, date.today())
+
+
+def _apply_payment_allocations(
+    session: AsyncSession,
+    *,
+    company_id: uuid.UUID,
+    command_id: uuid.UUID,
+    payment: Payment,
+    invoices_by_id: dict[uuid.UUID, Invoice],
+    allocations_in: Sequence[PaymentAllocationIn],
+    effective_alloc_date: date,
+) -> Decimal:
+    pay_remaining_txn = payment.amount - payment.allocated_amount
+    pay_remaining_fn = payment.functional_amount - payment.functional_allocated_amount
+    total_pay_fn = _ZERO
+    net_realized_fx = _ZERO
+
+    for a in allocations_in:
+        inv = invoices_by_id[a.invoice_id]
+        inv_fn = allocate_functional_amount(
+            alloc_txn=a.amount,
+            remaining_txn=inv.total - inv.settled_amount,
+            remaining_functional=inv.functional_total - inv.functional_settled_amount,
+            exchange_rate=inv.exchange_rate,
+        )
+        pay_fn = allocate_functional_amount(
+            alloc_txn=a.amount,
+            remaining_txn=pay_remaining_txn,
+            remaining_functional=pay_remaining_fn,
+            exchange_rate=payment.exchange_rate,
+        )
+        realized_fx = round_half_even_6dp(pay_fn - inv_fn)
+        pay_remaining_txn -= a.amount
+        pay_remaining_fn -= pay_fn
+        total_pay_fn += pay_fn
+        net_realized_fx += realized_fx
+
+        session.add(
+            PaymentAllocation(
+                company_id=company_id,
+                payment_id=payment.id,
+                invoice_id=a.invoice_id,
+                command_id=command_id,
+                amount=a.amount,
+                allocation_date=effective_alloc_date,
+                invoice_functional_amount=inv_fn,
+                payment_functional_amount=pay_fn,
+                realized_fx_gain_loss=realized_fx,
+            )
+        )
+        inv.settled_amount += a.amount
+        inv.functional_settled_amount += inv_fn
+        if inv.settled_amount >= inv.total:
+            inv.status = InvoiceStatus.PAID
+        elif inv.settled_amount > 0:
+            inv.status = InvoiceStatus.PARTIAL
+
+    payment.functional_allocated_amount += total_pay_fn
+    return round_half_even_6dp(net_realized_fx)
 
 
 async def allocate_payment_core(
@@ -632,6 +744,8 @@ async def allocate_payment_core(
     payment_id: uuid.UUID,
     request_ref: str,
     allocations_in: Sequence[PaymentAllocationIn],
+    *,
+    allocation_date: date | None = None,
 ) -> Payment:
     company_id = require_current_company_id()
     if not allocations_in:
@@ -653,17 +767,17 @@ async def allocate_payment_core(
     if payment.status == PaymentStatus.VOIDED:
         raise ConflictError(f"Payment {payment_id} is voided; cannot allocate")
 
-    fingerprint = _fingerprint_allocations(allocations_in)
-    existing_cmd_result = await session.execute(
-        select(PaymentAllocationCommand).where(
-            PaymentAllocationCommand.payment_id == payment_id,
-            PaymentAllocationCommand.request_ref == request_ref,
+    fingerprint = _fingerprint_allocations(allocations_in, allocation_date=allocation_date)
+    existing_cmd = (
+        await session.execute(
+            select(PaymentAllocationCommand).where(
+                PaymentAllocationCommand.payment_id == payment_id,
+                PaymentAllocationCommand.request_ref == request_ref,
+            )
         )
-    )
-    existing_cmd = existing_cmd_result.scalar_one_or_none()
+    ).scalar_one_or_none()
     if existing_cmd is not None:
         if existing_cmd.request_fingerprint == fingerprint:
-            # Exact retry (R14) — idempotent replay, no-op.
             return payment
         raise ConflictError(
             f"request_ref {request_ref!r} was already used for payment {payment_id} with a "
@@ -710,6 +824,9 @@ async def allocate_payment_core(
                 f"({inv.total - inv.settled_amount})"
             )
 
+    effective_alloc_date = _resolve_effective_allocation_date(
+        payment, invoices_by_id, allocation_date
+    )
     command = PaymentAllocationCommand(
         company_id=company_id,
         payment_id=payment_id,
@@ -719,24 +836,31 @@ async def allocate_payment_core(
     session.add(command)
     await session.flush()
 
-    for a in allocations_in:
-        inv = invoices_by_id[a.invoice_id]
-        session.add(
-            PaymentAllocation(
-                company_id=company_id,
-                payment_id=payment_id,
-                invoice_id=a.invoice_id,
-                command_id=command.id,
-                amount=a.amount,
-            )
-        )
-        inv.settled_amount += a.amount
-        if inv.settled_amount >= inv.total:
-            inv.status = InvoiceStatus.PAID
-        elif inv.settled_amount > 0:
-            inv.status = InvoiceStatus.PARTIAL
-
+    net_realized_fx = _apply_payment_allocations(
+        session,
+        company_id=company_id,
+        command_id=command.id,
+        payment=payment,
+        invoices_by_id=invoices_by_id,
+        allocations_in=allocations_in,
+        effective_alloc_date=effective_alloc_date,
+    )
     payment.allocated_amount += total_requested
+
+    if net_realized_fx != 0:
+        await events.publish(
+            session,
+            RECEIVABLES_FX_REALIZED_POSTED_EVENT_TYPE,
+            {
+                "company_id": company_id,
+                "source_id": command.id,
+                "event_date": effective_alloc_date,
+                "payment_id": payment.id,
+                "request_ref": request_ref,
+                "currency_code": payment.currency_code,
+                "realized_fx_gain_loss": net_realized_fx,
+            },
+        )
 
     await session.flush()
     return payment
@@ -747,24 +871,17 @@ async def allocate_payment(
     payment_id: uuid.UUID,
     request_ref: str,
     allocations_in: Sequence[PaymentAllocationIn],
+    *,
+    allocation_date: date | None = None,
 ) -> Payment:
-    """Non-committing core of one allocation command (ADR-008 Decision 3, R7, R14).
-
-    Flow: lock the payment row first (R1 doctrine) -> check it is not
-    voided -> compute this command's fingerprint and look up
-    `PaymentAllocationCommand` by `(payment_id, request_ref)`: a match with
-    the same fingerprint is an exact retry, replayed idempotently (return
-    the payment unchanged, no-op); a match with a different fingerprint is
-    the reused-reference contract violation (409) -> lock target invoices,
-    sorted by id (deterministic, deadlock-avoiding order — payment row
-    first, then invoices by id) -> validate every target (same company via
-    the automatic tenant filter, same customer, not voided) -> re-check
-    capacity on both sides under the locks -> insert the command row, then
-    one `PaymentAllocation` row per line, updating both maintained columns
-    and deriving each invoice's `status` -> flush.
-    """
     require_permission("receivables.payment.allocate")
-    return await allocate_payment_core(session, payment_id, request_ref, allocations_in)
+    return await allocate_payment_core(
+        session,
+        payment_id,
+        request_ref,
+        allocations_in,
+        allocation_date=allocation_date,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -803,7 +920,9 @@ async def get_ar_aging(
     invoice_rows = select(
         Invoice.customer_id.label("customer_id"),
         literal("invoice").label("kind"),
-        (Invoice.total - Invoice.settled_amount).label("amount"),
+        (Invoice.functional_total - Invoice.functional_settled_amount).label("amount"),
+        (Invoice.total - Invoice.settled_amount).label("txn_amount"),
+        Invoice.currency_code.label("currency_code"),
         Invoice.due_date.label("due_date"),
     ).where(
         Invoice.company_id == company_id,
@@ -813,7 +932,9 @@ async def get_ar_aging(
     payment_rows = select(
         Payment.customer_id.label("customer_id"),
         literal("credit").label("kind"),
-        (Payment.amount - Payment.allocated_amount).label("amount"),
+        (Payment.functional_amount - Payment.functional_allocated_amount).label("amount"),
+        (Payment.amount - Payment.allocated_amount).label("txn_amount"),
+        Payment.currency_code.label("currency_code"),
         sa_cast(null(), SA_Date).label("due_date"),
     ).where(
         Payment.company_id == company_id,
@@ -851,14 +972,10 @@ async def get_ar_aging(
         sa_cast(literal(effective_bucket_date), SA_Date) - inner.c.due_date, Integer
     )
 
-    def _bucket_sum(*conditions: Any) -> Any:
-        # The ELSE/COALESCE zero must carry the same NUMERIC(20,6) type as
-        # `inner.c.amount` — an untyped integer 0 makes asyncpg decode the
-        # zero-bucket result as `Decimal("0")` (no decimal places) instead
-        # of `Decimal("0.000000")`, breaking every consumer that compares
-        # the report's serialized string form (tests, the API contract).
+    def _bucket_sum(*conditions: Any, col: Any = None) -> Any:
         zero = sa_cast(0, AMOUNT)
-        return func.coalesce(func.sum(case((and_(*conditions), inner.c.amount), else_=zero)), zero)
+        target_col = inner.c.amount if col is None else col
+        return func.coalesce(func.sum(case((and_(*conditions), target_col), else_=zero)), zero)
 
     outer_stmt = select(
         inner.c.customer_id,
@@ -874,6 +991,10 @@ async def get_ar_aging(
         ),
         _bucket_sum(inner.c.kind == "invoice", days_past_due > 90).label("d90_plus"),
         _bucket_sum(inner.c.kind == "credit").label("unapplied"),
+        _bucket_sum(inner.c.kind == "invoice", col=inner.c.txn_amount).label("txn_open"),
+        _bucket_sum(inner.c.kind == "credit", col=inner.c.txn_amount).label("txn_unapplied"),
+        func.max(inner.c.currency_code).label("txn_currency_code"),
+        company_functional_currency_subquery(company_id).label("functional_currency_code"),
     ).group_by(inner.c.customer_id)
 
     fetched = (await session.execute(outer_stmt)).all()
@@ -885,6 +1006,7 @@ async def get_ar_aging(
     for r in fetched:
         customer = customers[r.customer_id]
         net_total = r.current + r.d1_30 + r.d31_60 + r.d61_90 + r.d90_plus - r.unapplied
+        txn_net_total = r.txn_open - r.txn_unapplied
         rows.append(
             ARAgingRow(
                 customer_id=r.customer_id,
@@ -897,6 +1019,9 @@ async def get_ar_aging(
                 days_90_plus=r.d90_plus,
                 unapplied_credits=r.unapplied,
                 net_total=net_total,
+                functional_currency_code=str(r.functional_currency_code).strip().upper(),
+                txn_currency_code=str(r.txn_currency_code),
+                txn_net_total=txn_net_total,
             )
         )
     rows.sort(key=lambda r: r.customer_code)

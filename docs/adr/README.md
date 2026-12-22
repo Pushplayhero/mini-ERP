@@ -22,6 +22,7 @@
 | [ADR-018](ADR-018-staging-security-hardening.md) | Pre-Phase 4 staging security hardening — VULN-06 `MultiFernet` encryption, PostgreSQL RLS (`44` tables), session hardening & CORS / secret scan | Accepted |
 | [ADR-019](ADR-019-phase4-taiwan-localization.md) | Phase 4 Taiwan localization — `tw_einvoice` (MIG 4.0), `tw_tax` (401 / 81B TXT / `1260`–`2204`), `tw_reports` (EAS / T-IFRS), `54` RLS tables & `161` routes | Accepted |
 | [ADR-020](ADR-020-platform-audit.md) | Phase 5A `platform.audit` — immutable audit trail (`audit_logs`), hybrid ORM/Core capture, Compare-Then-Redact, SHA-256 `record_hash`, `55` RLS tables & `164` routes | Accepted |
+| [ADR-021](ADR-021-multicurrency-fx-settlement-and-revaluation.md) | Phase 5B Multi-Currency FX Settlement & Period-End Revaluation — `app.core.fx`, dual-currency ledger, GR/IR & AR/AP realized FX (`7130`/`7530`), auto-reversing revaluation (`7135`/`7535`), `57` RLS tables & `169` routes | Accepted |
 
 See also:
 - [Phase 2 Architecture Overview](PHASE2-platform-architecture-overview.md)

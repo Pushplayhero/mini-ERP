@@ -27,6 +27,7 @@ from app.core.audit import AuditAction, AuditEventSpec, AuditSource, record_audi
 from app.core.authorization import require_current_actor, require_permission
 from app.core.customfields import CustomFieldEntityType, validate_and_normalize_custom_data
 from app.core.exceptions import DomainValidationError
+from app.core.fx import ensure_active_currency
 from app.core.integration import (
     EXPORT_SUPPORTED_ENTITIES,
     IMPORT_SUPPORTED_ENTITIES,
@@ -380,6 +381,7 @@ async def _import_customer_row(
     _strip_empty_optional_fields(data, ("credit_limit", "payment_terms_days", "is_active"))
 
     payload = CustomerCreate(**data)
+    await ensure_active_currency(session, payload.currency_code)
     normalized_custom_data = await validate_and_normalize_custom_data(
         session,
         entity_type=CustomFieldEntityType.CUSTOMER,
@@ -414,6 +416,7 @@ async def _import_supplier_row(
     _strip_empty_optional_fields(data, ("payment_terms_days", "is_active"))
 
     payload = SupplierCreate(**data)
+    await ensure_active_currency(session, payload.currency_code)
     normalized_custom_data = await validate_and_normalize_custom_data(
         session,
         entity_type=CustomFieldEntityType.SUPPLIER,
