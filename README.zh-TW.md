@@ -8,7 +8,7 @@
 > 取代購買顧問工時來客製、而且真正能信任自己資料的鼎新。開源、
 > API-first、可用 plugin 擴充的 ERP 核心。
 
-**目前這個 repo 的狀態 = Phase 1（「Kernel」）+ Phase 2 Platform + Phase 3 Suites + Pre-Phase 4 安全加固（`ADR-018`）+ Phase 4 台灣本地化（`ADR-019`）+ Phase 5A 不可變稽核軌跡（`ADR-020`）。** 九個業務模組
+**目前這個 repo 的狀態 = Phase 1（「Kernel」）+ Phase 2 Platform + Phase 3 Suites + Pre-Phase 4 安全加固（`ADR-018`）+ Phase 4 台灣本地化（`ADR-019`）+ Phase 5A 不可變稽核軌跡（`ADR-020`）+ Phase 5B 多幣別實質結算與期末匯兌重估（`ADR-021`）+ Phase 5C 國際化與多語系平台（`ADR-022`）。** 九個業務模組
 ——masterdata（含客戶與供應商）、ledger、sales、purchase、inventory + 出貨/收貨、costing（MWA 移動加權平均成本／附帶成本／PPV／重估）、mrp（多階 BOM／工單／`1310` 在製品／拓撲淨需求）、receivables、payables——
 在一個真正的複式簿記過帳引擎（posting engine）之上，實作了完整的
 order-to-cash（O2C）、procure-to-pay（P2P，採購單 → GR/IR 驗收 → 應付帳單 → 付款／沖款／帳齡）與製造（BOM → 工單領料／退料／完工入庫 → `1310` WIP → MWA 成品成本資本化）全線流程；每一個模組都有對應的
@@ -374,6 +374,8 @@ binary，一樣是真的 Postgres，只是不需要容器執行環境。不管�
 | Pre-Phase 4 Staging 安全加固（VULN-06 密鑰加密、PostgreSQL RLS、Session 強化與 CORS／Secret Scan） | [ADR-018](docs/adr/ADR-018-staging-security-hardening.md) |
 | Phase 4 台灣本地化（`tw_einvoice` MIG 4.0、`tw_tax` 401/81B/`1260`–`2204`、`tw_reports` EAS/T-IFRS） | [ADR-019](docs/adr/ADR-019-phase4-taiwan-localization.md) |
 | Phase 5A 不可變稽核軌跡（`platform.audit`、混合 ORM/Core 擷取、Compare-Then-Redact、SHA-256 `record_hash`） | [ADR-020](docs/adr/ADR-020-platform-audit.md) |
+| Phase 5B 多幣別實質結算與期末匯兌重估（`app.core.fx`、雙幣別總帳、GR/IR 與 AR/AP 已實現匯差 `7130`/`7530`、自動迴轉重估 `7135`/`7535`） | [ADR-021](docs/adr/ADR-021-multicurrency-fx-settlement-and-revaluation.md) |
+| Phase 5C 國際化與多語系平台（`app.core.i18n`、`platform.i18n`、`en`/`zh-TW` 訊息目錄、透明讀取本地化、`58` RLS 表與 `176` 路由） | [ADR-022](docs/adr/ADR-022-platform-i18n.md) |
 
 還有幾個沒有獨立編號 ADR、但看程式碼的人一定要知道的跨模組決策：
 
@@ -394,26 +396,10 @@ binary，一樣是真的 Postgres，只是不需要容器執行環境。不管�
 每一個 `INSERT` 的 `company_id` 都是從 `require_current_company_id()` 蓋上去的，絕不會來自 client
 輸入（`*Create` 這些 schema 根本沒有 `company_id` 欄位），且 PostgreSQL 強制列級安全性
 （Forced RLS，`mini_erp_app` / `NOBYPASSRLS` 角色上的 `tenant_isolation_policy`）已在全系統
-**55 張單租戶表**強制驗證 `company_id = current_setting('app.current_company_id')`（`ADR-018` / `ADR-019` / `ADR-020`）。
+**58 張單租戶表**強制驗證 `company_id = current_setting('app.current_company_id')`（`ADR-018`–`ADR-022`）。
 存取受 `platform.permissions` 的 Bearer Session 與精細權限檢查所保護。
 
-**金額（Money）。** 每一個金額欄位都是 `NUMERIC(20, 6)`；
-`exchange_rates.rate` 是 `NUMERIC(20, 10)` 並帶一個 `rate_date`
-（目前驗證層維持台幣為主——`masterdata.schemas.CustomerCreate`/
-`CompanyCreate` 有強制檢查——多幣別 schema 已就緒以銜接 Phase 5 多幣別重估）。每個模組的每一個金額欄位，都在 Pydantic schema 層做
-round-half-even（銀行家捨入法），不是丟給 DB 隱含轉型：傳票行金額
-（`ledger.schemas`）跟應收帳款的收款/沖款金額
-（`receivables.schemas`）從 Week 6 或更早就是這樣；
-`Customer.credit_limit`、`Product.list_price`/`standard_cost`
-（`masterdata.schemas`）、`SalesOrderLineCreate.unit_price`
-（`sales.schemas`）則是從 Week 8 Decision 0 開始。每個模組各自擁有
-一份私有的 round-half-even 輔助函式（masterdata/sales/purchase/costing/mrp/receivables/payables 與
-`plugins.credit_limit` 裡叫 `_round_half_even_6dp`；ledger 裡叫
-`_round_half_even_to_6dp`）——依照 import-linter 的模組獨立性契約，
-從不跨模組 import——而不是共用 `app/core/` 底下的一份。`credit_limit`
-/價格/成本欄位的合法值一律包含零（不會被拒絕），這點跟
-`receivables.schemas` 與 `payables.schemas` 的 `_round_and_reject_zero` 不一樣——那個是
-專門給收款/付款/沖款金額用的，因為那些情境下零金額本來就不合法。
+**金額與多幣別匯兌（Money & Multi-Currency FX，`ADR-021`）。** 每一個金額欄位都是 `NUMERIC(20, 6)`；`exchange_rates.rate` 是 `NUMERIC(20, 10)` 並帶 `rate_date`（`app/core/fx.py` 採直接匯率 fail-closed 查詢，停用 `1 / rate` 反推）。自 Phase 5B（`ADR-021`）起已解除 `companies.functional_currency_code` 與客戶／供應商／交易幣別的 TWD-only 限制（預設仍為 `TWD`），單據發生後鎖定夥伴幣別（`409`），而台灣法規外掛（`tw_einvoice`、`tw_tax`）維持 TWD fail-closed。GR/IR 結清與 AR/AP 沖銷之已實現匯差自動過帳至 `7130`/`7530`（最後一期全額沖銷零殘差 `allocate_functional_amount()`）；期末重估（`app/modules/ledger/revaluation.py`、`fx_revaluation_runs`/`fx_revaluation_lines`）過帳至 `7135`/`7535` 並預設 `auto_reverse=True` 同交易自動產生次期首日迴轉傳票。所有金額欄位在 Pydantic schema 層皆強制採銀行家捨入法（`ROUND_HALF_EVEN`），`credit_limit`／價格／成本允許為零，收付款與沖款則嚴格拒絕零金額（`_round_and_reject_zero`）。
 
 **Ledger（總帳）。** 複式簿記、雙幣別行項、一個
 `DEFERRED CONSTRAINT TRIGGER` 在 commit 時擋下不平衡的傳票、透過
@@ -431,7 +417,7 @@ ADR-002，說明這是刻意的、逐領域決定的取捨，跟同樣有維護�
 均有註冊（讓 `publish()`/replay 依然能驗證其 schema、依然會產生一筆 outbox 紀錄）
 但刻意不綁定副作用訂閱者（ADR-006 Decision 4、ADR-014 Decision 4、ADR-017 Decision 2）——沒有任何東西會對
 「confirmed」這件事本身自動記帳。`app/modules/ledger/posting.py`
-訂閱了 `sales.goods_shipped`、`purchase.goods_received`、全部 4 個 `receivables.*` 事件、全部 4 個 `payables.*` 事件、`costing.*` 成本調整事件與 `mrp.{material_issued,material_returned,production_received}` 事件，透過一張
+訂閱了 `sales.goods_shipped`、`purchase.goods_received`、全部 4 個 `receivables.*` 事件及 `receivables.fx_realized_posted`、全部 4 個 `payables.*` 事件及 `payables.fx_realized_posted`、`costing.*` 成本調整事件與 `mrp.{material_issued,material_returned,production_received}` 事件，透過一張
 宣告式規則表，把每一個都轉成一筆平衡的傳票；同時統馭科目 `1100`（AR）、`1310`（WIP）、`2000`（AP）與 `2110`（GR/IR 暫估）一律拒絕手動分錄與手動反轉，確保明細帳與總帳恆常勾稽。
 `app/modules/inventory/service.py` 與 `app/modules/costing/service.py` **也**
 分別訂閱了 `sales.goods_shipped`、`purchase.goods_received` 與 `mrp.*` 事件，用來異動庫存與維護 MWA 成本子帳——
@@ -475,33 +461,36 @@ TOCTOU 競爭條件；業務模組在建立與更新時僅透過輕量核心埠�
 
 **外部整合與批次資料交換（Integrations & batch exchange）。** 外部 Webhook 訂閱（`app/platform/integration/`）透過獨立的 PostgreSQL `SKIP LOCKED` Outbox Worker（`app/cli/run_outbox_worker.py`）派送已提交之 `outbox` 領域事件，並搭配協定與埠號白名單、IP 鎖定 TCP 連線（`_PinnedIPNetworkBackend` 防範 DNS rebinding TOCTOU）、位元組上限串流讀取、`asyncio.timeout` 時限保護，以及支援金鑰輪換重疊窗口的 HMAC-SHA256 `X-Webhook-Signature: t=...,v1=...` 簽章（見 ADR-013）。同步 CSV/JSON 主檔匯入與業務單據匯出透過核心整合埠（`app/core/integration.py`）執行，具備自訂欄位型別驗證、純文字原樣保留與僅於 CSV 匯出端套用的強化型公式注入防護，由 `/api/v1/integrations` 與 `app/cli/manage_integrations.py` 提供管理介面。
 
-**不可變稽核軌跡（Immutable audit trail）。** 第 6 個平台模組（`app/platform/audit/`，`ADR-020`）結合 SQLAlchemy `Session.before_flush` 自動攔截全系統 42 張受稽核 `TenantScopedMixin` 資料表與核心埠（`app/core/audit.py`）顯式事件（涵蓋 `costing.sync_standard_cost`、成功認證工作階段生命週期 `AUTH_*` 與 `BATCH_EXPORT`）。所有紀錄於同一交易內原子寫入，經先比對後遮罩（`"[REDACTED]"`）保護機敏密鑰並計算無鎖定 Canonical SHA-256 `record_hash`，存入具備強制 PostgreSQL RLS（`55` 表）、`mini_erp_app` 僅 `SELECT`/`INSERT` 權限與 `trg_audit_logs_immutable` 觸發器之 `audit_logs`；並提供唯讀查詢／匯出端點（`/api/v1/audit/logs*`、`platform.audit.read`）、`BatchEntityType.AUDIT_LOG` 批次匯出及 `app/cli/manage_audit.py`（`verify-integrity` / `export-archive`）。
+**不可變稽核軌跡（Immutable audit trail）。** 第 6 個平台模組（`app/platform/audit/`，`ADR-020`）結合 SQLAlchemy `Session.before_flush` 自動攔截全系統 **45** 張受稽核 `TenantScopedMixin` 資料表與核心埠（`app/core/audit.py`）顯式事件（涵蓋 `costing.sync_standard_cost`、認證工作階段生命週期 `AUTH_{LOGIN,SWITCH_COMPANY,ROTATE_SESSION,LOGOUT,LOGOUT_ALL,UPDATE_LOCALE}` 與 `BATCH_EXPORT`）。所有紀錄於同一交易內原子寫入，經先比對後遮罩（`"[REDACTED]"`）保護機敏密鑰並計算無鎖定 Canonical SHA-256 `record_hash`，存入具備強制 PostgreSQL RLS（全系統 **58** 表）、`mini_erp_app` 僅 `SELECT`/`INSERT` 權限與 `trg_audit_logs_immutable` 觸發器之 `audit_logs`；並提供唯讀查詢／匯出端點（`/api/v1/audit/logs*`、`platform.audit.read`）、`BatchEntityType.AUDIT_LOG` 批次匯出及 `app/cli/manage_audit.py`（`verify-integrity` / `export-archive`）。
+
+**國際化與多語系平台（`platform.i18n`，`ADR-022`）。** 第 7 個平台模組（`app/platform/i18n/`）奠基於零依賴的 `app/core/i18n.py` 與 `app/core/i18n_catalog.py`（`en` / `zh-TW` 100% Key 對稱）。語系解析優先序為 `?lang=` > `Accept-Language`（有界 RFC 9110 `q`-value 解析）> `users.preferred_locale`（`PATCH /auth/me/locale`）> `companies.default_locale` > `MINI_ERP_DEFAULT_LOCALE`（`en`），所有回應附帶 `Content-Language` 與 `Vary: Accept-Language, X-Raw-Names`（CORS 透出 `Content-Language`），錯誤回應採向後相容之 `{"detail", "error_code"}`。租戶多語名稱存於強制 RLS 且受稽核之 `entity_translations`（`customer`/`supplier`/`product`/`account` `name`、`custom_field_definition` `label`、`bom` `notes`），寫入時驗證當前公司所有權（`404`）、攔截控制字元（`422`）並於主檔硬刪除時同交易連動清除；全球參照資料（`uom`/`currency`）翻譯存於 `global_translations`（公開讀取、僅限 CLI `app/cli/manage_i18n.py` 寫入）。`masterdata`、`customfields`、`mrp` BOM 與 `tw_reports` GET 端點均以批次查詢透明套用至 Pydantic DTO 副本（絕不就地修改 ORM 實體），並支援 `X-Raw-Names: true` 管理逃生口。至 `ADR-022` 為止全系統規模：**58** 張強制 RLS 表、**45** 張受稽核 ORM 表、**107** 項權限、**16/16** `import-linter` 邊界契約、**18** 種批次匯出實體與 **176** 條 `APIRoute`（`7 Public / 5 Authenticated / 164 RequiresPermission`）。
 
 ## 專案目錄結構
 
 ```
 app/
-├── core/            # 設定、crypto（VULN-06 MultiFernet 加密）、async DB session 與 PostgreSQL RLS 同步、
-│                     # 租戶 context/過濾器、event bus、hook registry、平台公開埠、例外
+├── core/            # 設定、crypto（VULN-06 MultiFernet 加密）、fx（ADR-021）、i18n/i18n_catalog（ADR-022）、
+│                     # async DB session 與 PostgreSQL RLS 同步、租戶 context/過濾器、event bus、hook registry、平台公開埠、例外
 ├── modules/
-│   ├── masterdata/   # 公司、客戶、供應商、商品、UoM、科目、幣別
-│   ├── ledger/       # 傳票、會計期間、試算表、過帳引擎
+│   ├── masterdata/   # 公司、客戶、供應商、商品、UoM、科目、幣別、匯率查詢
+│   ├── ledger/       # 傳票、會計期間、試算表、過帳引擎、期末匯兌重估（ADR-021）
 │   ├── sales/        # 訂單：draft → confirmed → shipped，hook registry 的使用者
 │   ├── purchase/     # ADR-014 採購單：draft → confirmed → received，發布 GR/IR 事件
 │   ├── inventory/    # stock_moves（append-only）+ stock_summary，goods_shipped/received 與 mrp.* 的訂閱者
 │   ├── costing/      # ADR-016 MWA 成本子帳、附帶成本、PPV 與存貨重估調整
 │   ├── mrp/          # ADR-017 多階 BOM、工單執行、1310 WIP 明細帳與拓撲 MRP 淨需求
-│   ├── receivables/  # 應收發票、收款、沖款、AR 帳齡
-│   └── payables/     # ADR-015 應付帳單、付款、沖款、AP 帳齡
+│   ├── receivables/  # 應收發票、收款、沖款、已實現匯差、AR 帳齡
+│   └── payables/     # ADR-015 應付帳單、付款、沖款、已實現匯差、AP 帳齡
 ├── platform/
-│   ├── permissions/  # ADR-009 RBAC 模型、認證/session 服務、/auth router
+│   ├── permissions/  # ADR-009 RBAC 模型、認證/session/語系服務、/auth router
 │   ├── plugins/      # ADR-010 拓撲載入器、company_plugins 服務、/api/v1/plugins router
 │   ├── customfields/ # ADR-011 custom_field_definitions 服務、執行期驗證器、/api/v1/custom-fields router
 │   ├── workflow/     # ADR-012 workflow 定義/實例服務、執行期審批閘門、/api/v1/workflows router
 │   ├── integration/  # ADR-013 webhooks、outbox worker、批次引擎、/api/v1/integrations router
-│   └── audit/        # ADR-020 不可變 audit_logs、ORM/Core 擷取、Compare-Then-Redact、/api/v1/audit router
+│   ├── audit/        # ADR-020 不可變 audit_logs、ORM/Core 擷取、Compare-Then-Redact、/api/v1/audit router
+│   └── i18n/         # ADR-022 租戶/全球翻譯表、語系與訊息目錄 API、/api/v1/i18n router
 ├── plugins/          # credit_limit.py ＋ Phase 4 台灣本地化（tw_common、tw_einvoice、tw_tax、tw_reports）
-├── cli/              # bootstrap_admin、manage_companies、manage_reference_data、manage_plugins、manage_custom_fields、manage_workflows、manage_integrations、manage_audit、manage_sessions、run_outbox_worker、seed_demo、demo_o2c、demo_platform、demo_suites、demo_taiwan、replay_outbox、rebuild_ar_balances、rebuild_ap_balances、rebuild_stock_summary、rebuild_cost_summaries、rebuild_mrp_balances
+├── cli/              # bootstrap_admin、manage_companies、manage_reference_data、manage_i18n、manage_plugins、manage_custom_fields、manage_workflows、manage_integrations、manage_audit、manage_sessions、run_outbox_worker、seed_demo、demo_o2c、demo_platform、demo_suites、demo_taiwan、replay_outbox、rebuild_ar_balances、rebuild_ap_balances、rebuild_stock_summary、rebuild_cost_summaries、rebuild_mrp_balances
 └── main.py           # FastAPI app、最外層 CORS + AuthenticationMiddleware、執行期安全驗證、路由分類、例外處理、router 掛載
 alembic/               # async migration；唯一真實來源是 app.core.settings
 scripts/               # secret_scan.py（ADR-018）、d5_security_gate.py
@@ -519,7 +508,7 @@ tests/
 ## 工程品質關卡（CI）
 
 `ruff check`（lint）→ `ruff format --check` → `mypy` → `import-linter`
-（模組獨立性契約——業務模組之間不能 import 彼此的 `models`/`service`，
+（16/16 模組獨立性與平台邊界契約——業務模組之間不能 import 彼此的 `models`/`service`，
 core 不能 import 業務模組或 plugins）→ `secret-scan`（CI 與 `make secret-scan` 執行 `scripts/secret_scan.py --git-history`；`make check` 執行工作目錄掃描 `scripts/secret_scan.py`）
 → 對著一個真的 Postgres service container 跑 `pytest`。見 `.github/workflows/ci.yml`。
 

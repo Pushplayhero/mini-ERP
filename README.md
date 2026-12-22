@@ -9,7 +9,7 @@ English | [繁體中文](README.zh-TW.md)
 > hours, and actually trust with their data. Open-source, API-first,
 > plugin-extensible ERP kernel.
 
-**This repository state = Phase 1 ("Kernel") + Phase 2 Platform + Phase 3 Suites + Pre-Phase 4 Staging Hardening (`ADR-018`) + Phase 4 Taiwan Localization (`ADR-019`) + Phase 5A Immutable Audit Trail (`ADR-020`).** Nine business
+**This repository state = Phase 1 ("Kernel") + Phase 2 Platform + Phase 3 Suites + Pre-Phase 4 Staging Hardening (`ADR-018`) + Phase 4 Taiwan Localization (`ADR-019`) + Phase 5A Immutable Audit Trail (`ADR-020`) + Phase 5B Multi-Currency FX Settlement & Revaluation (`ADR-021`) + Phase 5C Internationalization (`ADR-022`).** Nine business
 modules — masterdata (incl. customers & suppliers), ledger, sales, purchase,
 inventory + shipping/receiving, costing (MWA valuation / landed cost / PPV / revaluation),
 mrp (multi-level BOM / work orders / `1310` WIP / topological MRP), receivables, and payables —
@@ -53,7 +53,7 @@ invariants they must maintain *across* tables:
   bookkeeping:** A shipment posts COGS + Inventory; an invoice posts AR +
   Revenue; a payment posts Cash + AR. No money moves without two balanced
   sides.
-- **Fail-closed multi-tenancy (ORM + PostgreSQL RLS):** Queries without an active company context RAISE at the ORM layer and see/mutate zero rows under forced PostgreSQL Row-Level Security (`mini_erp_app` `NOBYPASSRLS` across all 55 single-tenant tables, ADR-018/ADR-019/ADR-020); nothing returns all rows or silently falls back.
+- **Fail-closed multi-tenancy (ORM + PostgreSQL RLS):** Queries without an active company context RAISE at the ORM layer and see/mutate zero rows under forced PostgreSQL Row-Level Security (`mini_erp_app` `NOBYPASSRLS` across all **58** single-tenant tables, `ADR-018`–`ADR-022`); nothing returns all rows or silently falls back.
 
 This codebase is a clean, minimal reference implementation of those
 rules. It is structured to be read top-to-bottom, with ADRs documenting
@@ -430,6 +430,8 @@ substitute — follow the links for the actual reasoning.
 | Pre-Phase 4 Staging Security Hardening (VULN-06 encryption, PostgreSQL RLS, sessions, CORS/secret scan) | [ADR-018](docs/adr/ADR-018-staging-security-hardening.md) |
 | Phase 4 Taiwan Localization (`tw_einvoice` MIG 4.0, `tw_tax` 401/81B/`1260`–`2204`, `tw_reports` EAS/T-IFRS) | [ADR-019](docs/adr/ADR-019-phase4-taiwan-localization.md) |
 | Phase 5A Immutable Audit Trail (`platform.audit`, hybrid ORM/Core capture, Compare-Then-Redact, SHA-256 `record_hash`) | [ADR-020](docs/adr/ADR-020-platform-audit.md) |
+| Phase 5B Multi-Currency FX Settlement & Revaluation (`app.core.fx`, dual-currency ledger, GR/IR & AR/AP realized FX `7130`/`7530`, auto-reversing revaluation `7135`/`7535`) | [ADR-021](docs/adr/ADR-021-multicurrency-fx-settlement-and-revaluation.md) |
+| Phase 5C Internationalization (`app.core.i18n`, `platform.i18n`, `en`/`zh-TW` catalog, transparent read localization, `58` RLS tables & `176` routes) | [ADR-022](docs/adr/ADR-022-platform-i18n.md) |
 
 A few cross-cutting decisions that don't have their own numbered ADR but
 matter to anyone reading the code:
@@ -453,27 +455,10 @@ every `INSERT` stamps `company_id` from `require_current_company_id()`, never
 from client input (`*Create` schemas have no `company_id` field at all), AND
 PostgreSQL forced Row-Level Security (`tenant_isolation_policy` under `mini_erp_app`,
 `NOBYPASSRLS`) enforces `company_id = current_setting('app.current_company_id')`
-on all **55** single-tenant tables (`ADR-018` / `ADR-019` / `ADR-020`). Access is guarded by
+on all **58** single-tenant tables (`ADR-018`–`ADR-022`). Access is guarded by
 `platform.permissions` bearer sessions and granular permission enforcement.
 
-**Money.** Every monetary column is `NUMERIC(20, 6)`; `exchange_rates.rate`
-is `NUMERIC(20, 10)` with a `rate_date` (currently TWD-only at the validation layer —
-`masterdata.schemas.CustomerCreate`/`CompanyCreate` enforce it — with the
-multi-currency schema already in place for Phase 5 multi-currency revaluation). Every money field
-across every module is round-half-even at the Pydantic schema layer, not
-left to implicit DB coercion: journal line amounts (`ledger.schemas`) and
-receivables payment/allocation amounts (`receivables.schemas`) since Week
-6 or earlier; `Customer.credit_limit`, `Product.list_price`/
-`standard_cost` (`masterdata.schemas`), and
-`SalesOrderLineCreate.unit_price` (`sales.schemas`) since Week 8 Decision
-0. Each module owns its own private round-half-even helper
-(`_round_half_even_6dp` in masterdata/sales/purchase/costing/mrp/receivables/payables and plugins.credit_limit;
-`_round_half_even_to_6dp` in ledger) — never imported cross-module, per
-the import-linter module-independence contract — rather than sharing one
-from `app/core/`. Zero is always a legal value for `credit_limit`/
-price/cost fields (never rejected), unlike `receivables.schemas` and
-`payables.schemas`'s `_round_and_reject_zero`, which are specific to
-payment/allocation amounts where zero genuinely isn't legal.
+**Money & Multi-Currency FX (`ADR-021`).** Every monetary column is `NUMERIC(20, 6)`; `exchange_rates.rate` is `NUMERIC(20, 10)` with a `rate_date` (direct-pair fail-closed lookup in `app/core/fx.py` — no automatic `1 / rate` inversion). As of Phase 5B (`ADR-021`), `companies.functional_currency_code` and partner/transaction currencies are unlocked for any active currency in `currencies` (default `TWD`), locking partner `currency_code` (`409`) once transactions exist; Taiwan statutory plugins (`tw_einvoice`, `tw_tax`) remain fail-closed to `TWD`. Realized FX on GR/IR clearing and AR/AP allocations posts to `7130`/`7530` with final-tranche exact exhaustion (`allocate_functional_amount()`), while `app/modules/ledger/revaluation.py` runs period-end monetary-item revaluation (`7135`/`7535`, `fx_revaluation_runs` / `fx_revaluation_lines`) with default `auto_reverse=True` on day 1 of the next open period. Every money field across every module is round-half-even at the Pydantic schema layer, not left to implicit DB coercion: journal line amounts (`ledger.schemas`), receivables/payables payment/allocation amounts, `Customer.credit_limit`, `Product.list_price`/`standard_cost`, and `SalesOrderLineCreate.unit_price`. Zero is always a legal value for `credit_limit`/price/cost fields, unlike payment/allocation amounts where zero is rejected (`_round_and_reject_zero`).
 
 **Ledger.** Double-entry, dual-currency lines, a `DEFERRED CONSTRAINT
 TRIGGER` that rejects an unbalanced entry at commit, immutability via
@@ -493,7 +478,7 @@ transaction. Not every registered event has a subscriber:
 validate their schemas and write an outbox row) without side-effecting subscribers
 (ADR-006 Decision 4, ADR-014 Decision 4, ADR-017 Decision 2) — nothing reacts to "confirmed" on its own.
 `app/modules/ledger/posting.py` subscribes to `sales.goods_shipped`, `purchase.goods_received`,
-all four `receivables.*` events, all four `payables.*` events, `costing.*` adjustment events, and `mrp.{material_issued,material_returned,production_received}` events, turning each into a balanced journal
+all four `receivables.*` events plus `receivables.fx_realized_posted`, all four `payables.*` events plus `payables.fx_realized_posted`, `costing.*` adjustment events, and `mrp.{material_issued,material_returned,production_received}` events, turning each into a balanced journal
 entry via a declarative rules table. Control accounts (`1100` AR, `1310` Work in Process, `2000` AP, `2110` Accrued Purchases)
 reject manual entries and manual reversals so subledger tie-outs hold by construction.
 `app/modules/inventory/service.py` and `app/modules/costing/service.py` ALSO
@@ -551,33 +536,36 @@ are exposed via `/api/v1/workflows` and `app/cli/manage_workflows.py`.
 
 **External integrations & batch exchange.** Outbound webhook subscriptions (`app/platform/integration/`) deliver committed `outbox` events through a standalone PostgreSQL `SKIP LOCKED` outbox worker (`app/cli/run_outbox_worker.py`), protected by scheme/port allowlists, IP-pinned TCP connections against DNS rebinding (`_PinnedIPNetworkBackend`), bounded raw response streams, `asyncio.timeout` guards, and HMAC-SHA256 `X-Webhook-Signature: t=...,v1=...` signatures with dual-secret rotation overlap (`ADR-013`). Synchronous CSV/JSON master-data imports and business-entity exports execute through the Core integration port (`app/core/integration.py`) with custom-field validation, literal text preservation, and hardened export CSV formula-injection neutralization, managed via `/api/v1/integrations` and `app/cli/manage_integrations.py`.
 
-**Immutable audit trail.** The 6th platform module (`app/platform/audit/`, `ADR-020`) pairs automatic SQLAlchemy `Session.before_flush` capture across all 42 audited `TenantScopedMixin` tables with explicit Core Port (`app/core/audit.py`) events for `costing.sync_standard_cost`, successful authentication lifecycle (`AUTH_*`), and `BATCH_EXPORT`. All writes run atomically inside the caller's transaction, Compare-Then-Redact secrets (`"[REDACTED]"`), compute lock-free canonical SHA-256 `record_hash` digests, and write to `audit_logs` protected by PostgreSQL forced RLS (`55` tables), `SELECT`/`INSERT`-only `mini_erp_app` privileges, and `BEFORE UPDATE OR DELETE` trigger `trg_audit_logs_immutable`. Read-only query/export APIs (`/api/v1/audit/logs*`, `platform.audit.read`), `BatchEntityType.AUDIT_LOG` export support, and `app/cli/manage_audit.py` (`verify-integrity`, `export-archive`) complete enterprise auditability.
+**Immutable audit trail.** The 6th platform module (`app/platform/audit/`, `ADR-020`) pairs automatic SQLAlchemy `Session.before_flush` capture across all **45** audited `TenantScopedMixin` tables with explicit Core Port (`app/core/audit.py`) events for `costing.sync_standard_cost`, authentication lifecycle (`AUTH_{LOGIN,SWITCH_COMPANY,ROTATE_SESSION,LOGOUT,LOGOUT_ALL,UPDATE_LOCALE}`), and `BATCH_EXPORT`. All writes run atomically inside the caller's transaction, Compare-Then-Redact secrets (`"[REDACTED]"`), compute lock-free canonical SHA-256 `record_hash` digests, and write to `audit_logs` protected by PostgreSQL forced RLS (**58** tables total), `SELECT`/`INSERT`-only `mini_erp_app` privileges, and `BEFORE UPDATE OR DELETE` trigger `trg_audit_logs_immutable`. Read-only query/export APIs (`/api/v1/audit/logs*`, `platform.audit.read`), `BatchEntityType.AUDIT_LOG` export support, and `app/cli/manage_audit.py` (`verify-integrity`, `export-archive`) complete enterprise auditability.
+
+**Internationalization (`platform.i18n`, `ADR-022`).** The 7th platform module (`app/platform/i18n/`) builds on the zero-dependency `app/core/i18n.py` and `app/core/i18n_catalog.py` (`en` / `zh-TW` with 100% key parity). Requests negotiate locale via `?lang=` > `Accept-Language` (bounded RFC 9110 `q`-value parser) > `users.preferred_locale` (`PATCH /auth/me/locale`) > `companies.default_locale` > `MINI_ERP_DEFAULT_LOCALE` (`en`), emit `Content-Language` and `Vary: Accept-Language, X-Raw-Names` (with CORS `expose_headers=["Content-Language"]`), and return backward-compatible `{"detail", "error_code"}` error envelopes. Tenant-scoped display translations live in forced-RLS, audited `entity_translations` (`customer`/`supplier`/`product`/`account` `name`, `custom_field_definition` `label`, `bom` `notes`), verified against active-company ownership (`404`), control-character sanitized (`422`), and purged transactionally on masterdata hard deletes; shared `uom`/`currency` names live in `global_translations` (public read, CLI-only write via `app/cli/manage_i18n.py`). GET endpoints across `masterdata`, `customfields`, `mrp` BOMs, and `tw_reports` apply batched translations to Pydantic DTO copies only (never mutating ORM instances), with `X-Raw-Names: true` bypass. System totals at `ADR-022`: **58** forced-RLS tables, **45** audited ORM tables, **107** permissions, **16/16** `import-linter` contracts, **18** batch export entities, and **176** `APIRoute`s (`7 Public / 5 Authenticated / 164 RequiresPermission`).
 
 ## Project layout
 
 ```
 app/
-├── core/            # settings, crypto (VULN-06 MultiFernet), async DB session + RLS hooks,
-│                     # tenancy context/filter, event bus, hook registry, platform ports, exceptions
+├── core/            # settings, crypto (VULN-06 MultiFernet), fx (ADR-021), i18n/i18n_catalog (ADR-022),
+│                     # async DB session + RLS hooks, tenancy context/filter, event bus, hook registry, platform ports, exceptions
 ├── modules/
-│   ├── masterdata/   # companies, customers, suppliers, products, UoM, accounts, currencies
-│   ├── ledger/       # journal entries, accounting periods, trial balance, posting engine
+│   ├── masterdata/   # companies, customers, suppliers, products, UoM, accounts, currencies, FX resolve
+│   ├── ledger/       # journal entries, accounting periods, trial balance, posting engine, FX revaluation (ADR-021)
 │   ├── sales/        # orders: draft → confirmed → shipped, hook registry consumer
 │   ├── purchase/     # ADR-014 purchase orders: draft → confirmed → received, GR/IR event publisher
 │   ├── inventory/    # stock_moves (append-only) + stock_summary, goods_shipped/received & mrp.* subscribers
 │   ├── costing/      # ADR-016 MWA cost subledger, landed cost, PPV & revaluation adjustments
 │   ├── mrp/          # ADR-017 multi-level BOM, work orders, 1310 WIP subledger & MRP net requirements
-│   ├── receivables/  # invoices, payments, allocations, AR aging
-│   └── payables/     # ADR-015 vendor bills, outgoing payments, allocations, AP aging
+│   ├── receivables/  # invoices, payments, allocations, realized FX, AR aging
+│   └── payables/     # ADR-015 vendor bills, outgoing payments, allocations, realized FX, AP aging
 ├── platform/
-│   ├── permissions/  # ADR-009 RBAC models, auth/session service, /auth router
+│   ├── permissions/  # ADR-009 RBAC models, auth/session/locale service, /auth router
 │   ├── plugins/      # ADR-010 topological loader, company_plugins service, /api/v1/plugins router
 │   ├── customfields/ # ADR-011 custom_field_definitions service, runtime validator, /api/v1/custom-fields router
 │   ├── workflow/     # ADR-012 workflow definitions/instances service, runtime approval gate, /api/v1/workflows router
 │   ├── integration/  # ADR-013 webhooks, outbox worker, batch engine, /api/v1/integrations router
-│   └── audit/        # ADR-020 immutable audit_logs, ORM/Core capture, Compare-Then-Redact, /api/v1/audit router
+│   ├── audit/        # ADR-020 immutable audit_logs, ORM/Core capture, Compare-Then-Redact, /api/v1/audit router
+│   └── i18n/         # ADR-022 entity/global translations, catalog API, /api/v1/i18n router
 ├── plugins/          # credit_limit.py + Phase 4 Taiwan localization (tw_common, tw_einvoice, tw_tax, tw_reports)
-├── cli/              # bootstrap_admin, manage_companies, manage_reference_data, manage_plugins, manage_custom_fields, manage_workflows, manage_integrations, manage_audit, manage_sessions, run_outbox_worker, seed_demo, demo_o2c, demo_platform, demo_suites, demo_taiwan, replay_outbox, rebuild_ar_balances, rebuild_ap_balances, rebuild_stock_summary, rebuild_cost_summaries, rebuild_mrp_balances
+├── cli/              # bootstrap_admin, manage_companies, manage_reference_data, manage_i18n, manage_plugins, manage_custom_fields, manage_workflows, manage_integrations, manage_audit, manage_sessions, run_outbox_worker, seed_demo, demo_o2c, demo_platform, demo_suites, demo_taiwan, replay_outbox, rebuild_ar_balances, rebuild_ap_balances, rebuild_stock_summary, rebuild_cost_summaries, rebuild_mrp_balances
 └── main.py           # FastAPI app, outermost CORS + AuthenticationMiddleware, runtime security checks, route classification, exception handlers, router mounting
 alembic/               # async migrations; single source of truth is app.core.settings
 scripts/               # secret_scan.py (ADR-018), d5_security_gate.py
@@ -595,7 +583,7 @@ tests/
 ## Engineering quality gates (CI)
 
 `ruff check` (lint) → `ruff format --check` → `mypy` → `import-linter`
-(module independence contracts — business modules may not import each
+(16/16 module independence & platform boundary contracts — business modules may not import each
 other's `models`/`service`, core may not import business modules or
 plugins) → `secret-scan` (`scripts/secret_scan.py --git-history` in CI / `make secret-scan`; working-tree `scripts/secret_scan.py` in `make check`) → `pytest`
 against a real Postgres service container. See
