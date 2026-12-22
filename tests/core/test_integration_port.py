@@ -38,7 +38,7 @@ def _clean_export_providers() -> Any:
 
 
 def test_batch_entity_type_enums() -> None:
-    assert len(BatchEntityType) == 17
+    assert len(BatchEntityType) == 18
     assert BatchEntityType.CUSTOMER.value == "customer"
     assert BatchEntityType.SUPPLIER.value == "supplier"
     assert BatchEntityType.PRODUCT.value == "product"
@@ -56,6 +56,7 @@ def test_batch_entity_type_enums() -> None:
     assert BatchEntityType.BOM.value == "bom"
     assert BatchEntityType.WORK_ORDER.value == "work_order"
     assert BatchEntityType.AUDIT_LOG.value == "audit_log"
+    assert BatchEntityType.ENTITY_TRANSLATION.value == "entity_translation"
 
 
 def test_supported_entity_subsets() -> None:
@@ -82,6 +83,7 @@ def test_supported_entity_subsets() -> None:
     assert is_supported_import_entity("vendor_bill") is False
     assert is_supported_import_entity("vendor_payment") is False
     assert is_supported_import_entity("audit_log") is False
+    assert is_supported_import_entity("entity_translation") is False
     assert is_supported_import_entity("nonexistent") is False
 
     # is_supported_export_entity
@@ -90,12 +92,14 @@ def test_supported_entity_subsets() -> None:
     assert is_supported_export_entity(BatchEntityType.VENDOR_BILL) is True
     assert is_supported_export_entity(BatchEntityType.VENDOR_PAYMENT) is True
     assert is_supported_export_entity(BatchEntityType.AUDIT_LOG) is True
+    assert is_supported_export_entity(BatchEntityType.ENTITY_TRANSLATION) is True
     assert is_supported_export_entity("sales_order") is True
     assert is_supported_export_entity("purchase_order") is True
     assert is_supported_export_entity("vendor_bill") is True
     assert is_supported_export_entity("vendor_payment") is True
     assert is_supported_export_entity("stock_summary") is True
     assert is_supported_export_entity("audit_log") is True
+    assert is_supported_export_entity("entity_translation") is True
     assert is_supported_export_entity("nonexistent") is False
 
 
