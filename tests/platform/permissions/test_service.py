@@ -601,3 +601,36 @@ async def test_concurrent_logins_respect_max_active_sessions_per_user(
         assert valid_count == 1
     finally:
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_login_sanitizes_control_characters_in_session_metadata(
+    db_session: AsyncSession,
+) -> None:
+    co_id = await create_company(db_session, "SANMETA")
+    await create_user_with_role(
+        db_session, email="sanmeta@example.com", password="pw12345", company_id=co_id
+    )
+    dirty_ip = " 203.0.113.42\x00\r\nX-Injected: bad " + ("x" * 80)
+    dirty_ua = "  Mozilla/5.0\x00\r\nEvil-Header: 1 " + ("y" * 300)
+
+    res = await service.login(
+        db_session,
+        "sanmeta@example.com",
+        "pw12345",
+        None,
+        ip_address=dirty_ip,
+        user_agent=dirty_ua,
+    )
+    row = await db_session.get(SessionModel, res.session_id)
+    assert row is not None
+    assert row.ip_address is not None
+    assert row.user_agent is not None
+    assert len(row.ip_address) == 64
+    assert len(row.user_agent) == 255
+    for field_val in (row.ip_address, row.user_agent):
+        assert "\x00" not in field_val
+        assert "\r" not in field_val
+        assert "\n" not in field_val
+    assert row.ip_address.startswith("203.0.113.42  X-Injected: bad ")
+    assert row.user_agent.startswith("Mozilla/5.0  Evil-Header: 1 ")

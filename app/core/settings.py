@@ -14,6 +14,8 @@ from cryptography.fernet import Fernet
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from app.core.exceptions import SecretEncryptionConfigError
+
 _NON_PRODUCTION_ENVIRONMENTS = frozenset({"development", "dev", "test", "local"})
 
 
@@ -219,13 +221,23 @@ class Settings(BaseSettings):
         return self.environment.strip().lower() not in _NON_PRODUCTION_ENVIRONMENTS
 
     def validate_runtime_security(self) -> None:
-        """Fail-closed startup validation for encryption keys and CORS origins (ADR-018)."""
+        """Fail-closed startup validation for encryption keys, RLS, webhooks, and CORS (ADR-018)."""
         for key in self.secret_encryption_keys:
             _validate_fernet_key_string(key)
 
         if self.is_production_like and not self.secret_encryption_keys:
-            raise RuntimeError(
+            raise SecretEncryptionConfigError(
                 "MINI_ERP_SECRET_ENCRYPTION_KEYS must be configured when APP_ENVIRONMENT "
+                f"is {self.environment!r}."
+            )
+        if self.is_production_like and not self.database_enforce_rls:
+            raise RuntimeError(
+                "MINI_ERP_DATABASE_ENFORCE_RLS cannot be disabled when APP_ENVIRONMENT "
+                f"is {self.environment!r}."
+            )
+        if self.is_production_like and self.webhook_allow_insecure_http:
+            raise RuntimeError(
+                "MINI_ERP_WEBHOOK_ALLOW_INSECURE_HTTP is forbidden when APP_ENVIRONMENT "
                 f"is {self.environment!r}."
             )
 

@@ -6,6 +6,7 @@ import pytest
 from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
 
+from app.core.exceptions import SecretEncryptionConfigError
 from app.core.settings import get_settings
 
 
@@ -20,6 +21,8 @@ def test_runtime_security_rejects_missing_keys_and_unsafe_cors_in_staging_and_pr
         monkeypatch.setenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", "")
         monkeypatch.setenv("MINI_ERP_CORS_ALLOWED_ORIGINS", "[]")
         get_settings.cache_clear()
+        with pytest.raises(SecretEncryptionConfigError, match="MINI_ERP_SECRET_ENCRYPTION_KEYS"):
+            get_settings().validate_runtime_security()
         with pytest.raises(RuntimeError, match="MINI_ERP_SECRET_ENCRYPTION_KEYS"):
             get_settings().validate_runtime_security()
 
@@ -60,6 +63,39 @@ def test_runtime_security_rejects_missing_keys_and_unsafe_cors_in_staging_and_pr
     settings.validate_runtime_security()
     assert settings.cors_allowed_origins == ["https://erp.example.com"]
     get_settings.cache_clear()
+
+
+def test_runtime_security_rejects_rls_disabled_and_insecure_webhook_in_prod_like(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    valid_key = Fernet.generate_key().decode("ascii")
+    try:
+        for env_name in ("staging", "production"):
+            monkeypatch.setenv("APP_ENVIRONMENT", env_name)
+            monkeypatch.setenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", valid_key)
+            monkeypatch.setenv("MINI_ERP_CORS_ALLOWED_ORIGINS", "[]")
+            monkeypatch.setenv("MINI_ERP_DATABASE_ENFORCE_RLS", "false")
+            monkeypatch.setenv("MINI_ERP_WEBHOOK_ALLOW_INSECURE_HTTP", "false")
+            get_settings.cache_clear()
+            with pytest.raises(RuntimeError, match="MINI_ERP_DATABASE_ENFORCE_RLS"):
+                get_settings().validate_runtime_security()
+
+            monkeypatch.setenv("MINI_ERP_DATABASE_ENFORCE_RLS", "true")
+            monkeypatch.setenv("MINI_ERP_WEBHOOK_ALLOW_INSECURE_HTTP", "true")
+            get_settings.cache_clear()
+            with pytest.raises(RuntimeError, match="MINI_ERP_WEBHOOK_ALLOW_INSECURE_HTTP"):
+                get_settings().validate_runtime_security()
+
+        # Local development permits explicit opt-out toggles
+        monkeypatch.setenv("APP_ENVIRONMENT", "development")
+        monkeypatch.setenv("MINI_ERP_SECRET_ENCRYPTION_KEYS", "")
+        monkeypatch.setenv("MINI_ERP_CORS_ALLOWED_ORIGINS", "[]")
+        monkeypatch.setenv("MINI_ERP_DATABASE_ENFORCE_RLS", "false")
+        monkeypatch.setenv("MINI_ERP_WEBHOOK_ALLOW_INSECURE_HTTP", "true")
+        get_settings.cache_clear()
+        get_settings().validate_runtime_security()
+    finally:
+        get_settings.cache_clear()
 
 
 @pytest.mark.asyncio

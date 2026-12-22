@@ -23,7 +23,13 @@ from argon2.exceptions import VerifyMismatchError
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.audit import AuditAction, AuditEventSpec, AuditSource, record_audit_event
+from app.core.audit import (
+    AuditAction,
+    AuditEventSpec,
+    AuditSource,
+    record_audit_event,
+    sanitize_metadata_text,
+)
 from app.core.authorization import (
     ActorContext,
     current_actor_or_none,
@@ -74,15 +80,6 @@ def _hash_token(raw_token: str) -> str:
     need.
     """
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-
-
-def _truncate_metadata(value: str | None, max_len: int) -> str | None:
-    if value is None:
-        return None
-    cleaned = value.strip()
-    if not cleaned:
-        return None
-    return cleaned[:max_len]
 
 
 # ---------------------------------------------------------------------------
@@ -257,8 +254,8 @@ async def login(
         active_company_id=active_company_id,
         expires_at=expires_at,
         last_active_at=now,
-        ip_address=_truncate_metadata(ip_address, 64),
-        user_agent=_truncate_metadata(user_agent, 255),
+        ip_address=sanitize_metadata_text(ip_address, 64),
+        user_agent=sanitize_metadata_text(user_agent, 255),
     )
     session.add(session_row)
     await session.flush()

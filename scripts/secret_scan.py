@@ -70,7 +70,9 @@ _PATTERN_GOOGLE_API_KEY = re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")
 _PATTERN_SLACK_TOKEN = re.compile(r"\bxox[baprs]-[0-9A-Za-z\-]{10,}\b")
 _PATTERN_HARDCODED_ENV = re.compile(
     r"^\s*(?:export\s+)?(MINI_ERP_SECRET_ENCRYPTION_KEYS|SECRET_ENCRYPTION_KEYS|"
-    r"BOOTSTRAP_ADMIN_PASSWORD|DEMO_ADMIN_PASSWORD)\s*=\s*(.+?)\s*$"
+    r"BOOTSTRAP_ADMIN_PASSWORD|DEMO_ADMIN_PASSWORD|"
+    r"DEMO_APPROVER_1_PASSWORD|DEMO_APPROVER_2_PASSWORD|"
+    r"TW_EINVOICE_API_SECRET)\s*=\s*(.+?)\s*$"
 )
 _PATTERN_FERNET_ASSIGN = re.compile(
     r"""(?ix)

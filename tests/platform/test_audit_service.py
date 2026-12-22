@@ -60,6 +60,12 @@ def test_redaction_rules_and_safe_exceptions() -> None:
     assert is_sensitive_key("password_hash") is True
     assert is_sensitive_key("token_hash") is True
     assert is_sensitive_key("apiKey") is True
+    assert is_sensitive_key("fernet_key") is True
+    assert is_sensitive_key("hmac_key") is True
+    assert is_sensitive_key("master_keys") is True
+    assert is_sensitive_key("private_pem") is True
+    assert is_sensitive_key("pfx_bundle") is True
+    assert is_sensitive_key("pkcs12_data") is True
     assert is_sensitive_key("secret_prefix") is False
     assert is_sensitive_key("has_api_secret") is False
     assert is_sensitive_key("previous_secret_expires_at") is False
@@ -69,8 +75,16 @@ def test_redaction_rules_and_safe_exceptions() -> None:
             "name": "Acme",
             "signing_secret": "whsec_raw_secret",
             "secret_prefix": "whsec_ra",
-            "config": {"webhook_token": "tok_abc", "nested": [{"api_key": "k_123"}]},
+            "config": {
+                "webhook_token": "tok_abc",
+                "fernet_key": "raw-fernet",
+                "hmac_key": "raw-hmac",
+                "private_pem": "-----BEGIN...",
+                "nested": [{"api_key": "k_123"}],
+            },
             "amount": Decimal("42.500000"),
+            "tags": {"beta", "alpha", 10},
+            "frozen_tags": frozenset({"z", "a"}),
         }
     )
     assert redacted == {
@@ -79,10 +93,20 @@ def test_redaction_rules_and_safe_exceptions() -> None:
         "secret_prefix": "whsec_ra",
         "config": {
             "webhook_token": REDACTED_PLACEHOLDER,
+            "fernet_key": REDACTED_PLACEHOLDER,
+            "hmac_key": REDACTED_PLACEHOLDER,
+            "private_pem": REDACTED_PLACEHOLDER,
             "nested": [{"api_key": REDACTED_PLACEHOLDER}],
         },
         "amount": "42.500000",
+        "tags": ["alpha", "beta", 10],
+        "frozen_tags": ["a", "z"],
     }
+
+    # Determinism: set normalization yields identical order regardless of insertion order
+    left = redact_state({"items": {"c", "a", "b", 2, 1}})
+    right = redact_state({"items": {1, "b", 2, "c", "a"}})
+    assert left == right
 
 
 @pytest.mark.asyncio

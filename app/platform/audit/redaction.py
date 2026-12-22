@@ -56,6 +56,9 @@ _SENSITIVE_TOKENS = frozenset(
         "cookies",
         "dsn",
         "encrypted",
+        "pem",
+        "pfx",
+        "pkcs12",
     }
 )
 _SENSITIVE_KEY_SUFFIX_PREFIXES = frozenset(
@@ -68,6 +71,9 @@ _SENSITIVE_KEY_SUFFIX_PREFIXES = frozenset(
         "secret",
         "client",
         "auth",
+        "fernet",
+        "hmac",
+        "master",
     }
 )
 _SENSITIVE_COMPOUND_PAIRS = frozenset(
@@ -177,8 +183,19 @@ def _normalize_json_value(value: Any, *, depth: int = 0) -> Any:
             )
             for k, v in value.items()
         }
-    if isinstance(value, list | tuple | set | frozenset):
+    if isinstance(value, list | tuple):
         return [_normalize_json_value(item, depth=depth + 1) for item in value]
+    if isinstance(value, set | frozenset):
+        normalized_items = [_normalize_json_value(item, depth=depth + 1) for item in value]
+        return sorted(
+            normalized_items,
+            key=lambda item: json.dumps(
+                item,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ),
+        )
     return _normalize_scalar(value, depth=depth)
 
 

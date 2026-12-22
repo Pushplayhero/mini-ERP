@@ -97,7 +97,7 @@ class CreditLimitExceededError(ConflictError):
     """
 
 
-class SecretEncryptionConfigError(AppError):
+class SecretEncryptionConfigError(AppError, RuntimeError):
     """Raised when application secret encryption keys are missing or invalid."""
 
 

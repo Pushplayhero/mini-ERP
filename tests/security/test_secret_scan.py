@@ -33,11 +33,16 @@ def test_scan_content_detects_all_secret_classes_and_ignores_benign_templates() 
             f'gcp = "{fake_gcp}"',
             f'slack = "{fake_slack}"',
             "BOOTSTRAP_ADMIN_PASSWORD=super_real_literal_password",
+            "DEMO_APPROVER_1_PASSWORD=approver1_literal_secret",
+            "DEMO_APPROVER_2_PASSWORD=approver2_literal_secret",
+            "TW_EINVOICE_API_SECRET=einvoice_api_literal_secret",
             f'MINI_ERP_SECRET_ENCRYPTION_KEYS="{fake_fernet}"',
             f'encryption_key = "{fake_fernet}"',
             # Benign lines that must pass
             "BOOTSTRAP_ADMIN_PASSWORD=",
             'BOOTSTRAP_ADMIN_PASSWORD="${BOOTSTRAP_ADMIN_PASSWORD}"',
+            'DEMO_APPROVER_1_PASSWORD="${DEMO_APPROVER_1_PASSWORD}"',
+            'TW_EINVOICE_API_SECRET="${TW_EINVOICE_API_SECRET}"',
             "MINI_ERP_SECRET_ENCRYPTION_KEYS=",
         ]
     )
@@ -53,6 +58,9 @@ def test_scan_content_detects_all_secret_classes_and_ignores_benign_templates() 
         "SLACK_TOKEN",
         "HARDCODED_SECRET_ENV",
         "HARDCODED_SECRET_ENV",
+        "HARDCODED_SECRET_ENV",
+        "HARDCODED_SECRET_ENV",
+        "HARDCODED_SECRET_ENV",
         "INLINE_FERNET_KEY",
     ]
     # Redacted previews must never expose full secret strings
@@ -61,6 +69,8 @@ def test_scan_content_detects_all_secret_classes_and_ignores_benign_templates() 
         assert fake_gh not in item.preview
         assert fake_fernet not in item.preview
         assert "super_real_literal_password" not in item.preview
+        assert "approver1_literal_secret" not in item.preview
+        assert "einvoice_api_literal_secret" not in item.preview
 
 
 def test_allow_marker_honoured_only_in_tests_directory() -> None:
