@@ -50,7 +50,7 @@ def test_every_tenant_scoped_model_is_explicitly_classified_for_audit() -> None:
     excluded = set(audit_capture.EXCLUDED_ORM_AUDIT_TABLES)
     assert audited.isdisjoint(excluded)
     assert tenant_tables == (audited | excluded)
-    assert len(audited) == 44
+    assert len(audited) == 45
 
 
 def test_redaction_rules_and_safe_exceptions() -> None:

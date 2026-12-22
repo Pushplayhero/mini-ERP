@@ -53,10 +53,25 @@ from app.core.customfields import set_custom_data_validator
 from app.core.db import get_session_factory
 from app.core.exceptions import (
     ActionDeniedError,
+    AppError,
     ConflictError,
     DomainValidationError,
     NotFoundError,
     TenancyContextError,
+)
+from app.core.i18n import (
+    SupportedLocale,
+    current_locale,
+    parse_raw_names_header,
+    reset_current_locale,
+    reset_raw_names_requested,
+    resolve_request_locale,
+    set_current_locale,
+    set_entity_translation_purger,
+    set_entity_translation_resolver,
+    set_global_translation_resolver,
+    set_raw_names_requested,
+    translate,
 )
 from app.core.integration import BatchEntityType, register_export_provider
 from app.core.plugins import set_plugin_http_gate, set_plugin_runtime_gate
@@ -86,6 +101,8 @@ from app.platform.audit import service as audit_service
 from app.platform.audit.router import router as audit_router
 from app.platform.customfields import service as customfields_service
 from app.platform.customfields.router import router as customfields_router
+from app.platform.i18n import service as i18n_service
+from app.platform.i18n.router import router as i18n_router
 from app.platform.integration.router import router as integration_router
 from app.platform.permissions import service as permissions_service
 from app.platform.permissions.context import (
@@ -205,7 +222,15 @@ def _configure_cors_middleware(application: FastAPI) -> None:
             allow_origins=runtime_settings.cors_allowed_origins,
             allow_credentials=runtime_settings.cors_allow_credentials,
             allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-Id"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "Idempotency-Key",
+                "X-Request-Id",
+                "Accept-Language",
+                "X-Raw-Names",
+            ],
+            expose_headers=["Content-Language"],
             max_age=runtime_settings.cors_max_age_seconds,
         )
 
@@ -228,6 +253,40 @@ def create_app() -> FastAPI:
 app = create_app()
 
 
+def _finalize_middleware_headers(
+    resp: Response,
+    *,
+    is_auth_route: bool,
+    active_locale: SupportedLocale,
+) -> Response:
+    if is_auth_route:
+        resp.headers.setdefault("Cache-Control", "no-store")
+        resp.headers.setdefault("Pragma", "no-cache")
+    resp.headers["Content-Language"] = active_locale.value
+    existing_vary = resp.headers.get("vary")
+    vary_parts = (
+        [part.strip() for part in existing_vary.split(",") if part.strip()] if existing_vary else []
+    )
+    seen_lower = {part.lower() for part in vary_parts}
+    for required_hdr in ("Accept-Language", "X-Raw-Names"):
+        if required_hdr.lower() not in seen_lower:
+            vary_parts.append(required_hdr)
+            seen_lower.add(required_hdr.lower())
+    resp.headers["Vary"] = ", ".join(vary_parts)
+    return resp
+
+
+def _auth_error_json(
+    key: str,
+    fallback: str,
+    *,
+    locale: SupportedLocale,
+    status_code: int,
+) -> JSONResponse:
+    detail = translate(key, locale=locale) if locale == SupportedLocale.ZH_TW else fallback
+    return JSONResponse({"detail": detail, "error_code": key}, status_code=status_code)
+
+
 @app.middleware("http")
 async def authentication_middleware(
     request: Request,
@@ -239,79 +298,110 @@ async def authentication_middleware(
     active user session.
     """
     is_auth_route = request.url.path == "/auth" or request.url.path.startswith("/auth/")
-    client_ip = request.client.host if request.client is not None else None
-    user_agent = request.headers.get("user-agent")
-    request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
-
-    def _finalize_auth_headers(resp: Response) -> Response:
-        if is_auth_route:
-            resp.headers.setdefault("Cache-Control", "no-store")
-            resp.headers.setdefault("Pragma", "no-cache")
-        return resp
-
-    if (
-        request.url.path in _TIER1_PUBLIC_PATHS
-        and request.method in _TIER1_ALLOWED_METHODS
-        and _match_route(request) is None
-    ):
-        return _finalize_auth_headers(await call_next(request))
-
-    route = _match_route(request)
-    if route is not None and _route_is_public(route):
-        pub_audit_token = set_audit_request_metadata(
-            AuditRequestMetadata(
-                ip_address=client_ip,
-                user_agent=user_agent,
-                request_id=request_id,
-            )
-        )
-        try:
-            return _finalize_auth_headers(await call_next(request))
-        finally:
-            reset_audit_request_metadata(pub_audit_token)
-
-    auth_header = request.headers.get("authorization")
-    parts = auth_header.split(maxsplit=1) if auth_header else []
-    if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
-        return _finalize_auth_headers(
-            JSONResponse(
-                {"detail": "Not authenticated."},
-                status_code=status.HTTP_401_UNAUTHORIZED,
-            )
-        )
-    raw_token = parts[1].strip()
-
-    session_factory = get_session_factory()
-    async with session_factory() as db_session:
-        try:
-            resolved = await permissions_service.resolve_actor(db_session, raw_token)
-        except permissions_service.InvalidSessionError as exc:
-            return _finalize_auth_headers(
-                JSONResponse({"detail": str(exc)}, status_code=status.HTTP_401_UNAUTHORIZED)
-            )
-        except permissions_service.UserDisabledError as exc:
-            return _finalize_auth_headers(
-                JSONResponse({"detail": str(exc)}, status_code=status.HTTP_403_FORBIDDEN)
-            )
-
-    actor_token = set_current_actor(resolved.actor_context)
-    session_token = set_current_session_id(resolved.session_id)
-    company_token = set_current_company_id(resolved.active_company_id)
-    audit_meta_token = set_audit_request_metadata(
-        AuditRequestMetadata(
-            session_id=resolved.session_id,
-            ip_address=client_ip,
-            user_agent=user_agent,
-            request_id=request_id,
-        )
+    req_meta = AuditRequestMetadata(
+        ip_address=request.client.host if request.client is not None else None,
+        user_agent=request.headers.get("user-agent"),
+        request_id=request.headers.get("x-request-id") or str(uuid.uuid4()),
     )
+    query_lang = request.query_params.get("lang")
+    accept_language = request.headers.get("accept-language")
+    default_loc = get_settings().default_locale
+    prelim_locale = resolve_request_locale(
+        query_lang=query_lang,
+        accept_language=accept_language,
+        default_locale=default_loc,
+    )
+
+    def _done(resp: Response, active_locale: SupportedLocale = prelim_locale) -> Response:
+        return _finalize_middleware_headers(
+            resp, is_auth_route=is_auth_route, active_locale=active_locale
+        )
+
+    raw_token_flag = set_raw_names_requested(
+        parse_raw_names_header(request.headers.get("x-raw-names"))
+    )
+    prelim_locale_token = set_current_locale(prelim_locale)
     try:
-        return _finalize_auth_headers(await call_next(request))
+        if (
+            request.url.path in _TIER1_PUBLIC_PATHS
+            and request.method in _TIER1_ALLOWED_METHODS
+            and _match_route(request) is None
+        ):
+            return _done(await call_next(request))
+
+        route = _match_route(request)
+        if route is not None and _route_is_public(route):
+            pub_audit_token = set_audit_request_metadata(req_meta)
+            try:
+                return _done(await call_next(request))
+            finally:
+                reset_audit_request_metadata(pub_audit_token)
+
+        auth_header = request.headers.get("authorization")
+        parts = auth_header.split(maxsplit=1) if auth_header else []
+        if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+            return _done(
+                _auth_error_json(
+                    "error.auth.not_authenticated",
+                    "Not authenticated.",
+                    locale=prelim_locale,
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                )
+            )
+        raw_token = parts[1].strip()
+
+        async with get_session_factory()() as db_session:
+            try:
+                resolved = await permissions_service.resolve_actor(db_session, raw_token)
+            except permissions_service.InvalidSessionError as exc:
+                return _done(
+                    _auth_error_json(
+                        "error.auth.invalid_session",
+                        str(exc),
+                        locale=prelim_locale,
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                    )
+                )
+            except permissions_service.UserDisabledError as exc:
+                return _done(
+                    _auth_error_json(
+                        "error.auth.user_disabled",
+                        str(exc),
+                        locale=prelim_locale,
+                        status_code=status.HTTP_403_FORBIDDEN,
+                    )
+                )
+
+        effective_locale = resolve_request_locale(
+            query_lang=query_lang,
+            accept_language=accept_language,
+            user_locale=resolved.preferred_locale,
+            company_locale=resolved.company_default_locale,
+            default_locale=default_loc,
+        )
+        eff_locale_token = set_current_locale(effective_locale)
+        actor_token = set_current_actor(resolved.actor_context)
+        session_token = set_current_session_id(resolved.session_id)
+        company_token = set_current_company_id(resolved.active_company_id)
+        audit_meta_token = set_audit_request_metadata(
+            AuditRequestMetadata(
+                session_id=resolved.session_id,
+                ip_address=req_meta.ip_address,
+                user_agent=req_meta.user_agent,
+                request_id=req_meta.request_id,
+            )
+        )
+        try:
+            return _done(await call_next(request), effective_locale)
+        finally:
+            reset_audit_request_metadata(audit_meta_token)
+            reset_current_company_id(company_token)
+            reset_current_session_id(session_token)
+            reset_current_actor(actor_token)
+            reset_current_locale(eff_locale_token)
     finally:
-        reset_audit_request_metadata(audit_meta_token)
-        reset_current_company_id(company_token)
-        reset_current_session_id(session_token)
-        reset_current_actor(actor_token)
+        reset_current_locale(prelim_locale_token)
+        reset_raw_names_requested(raw_token_flag)
 
 
 # Registered after `@app.middleware("http")` so CORSMiddleware sits outermost
@@ -319,35 +409,66 @@ async def authentication_middleware(
 _configure_cors_middleware(app)
 
 
+def _build_error_response(exc: AppError, status_code: int, fallback_code: str) -> JSONResponse:
+    error_code = exc.error_code or fallback_code
+    locale = current_locale()
+    detail = str(exc)
+    if locale == SupportedLocale.ZH_TW and exc.error_code:
+        params = dict(exc.error_params or {})
+        if exc.error_code == "error.common.not_found" and "entity" in params:
+            raw_entity = str(params["entity"]).strip().lower().replace(" ", "_")
+            entity_key = f"entity.{raw_entity}"
+            localized_entity = translate(entity_key, locale=locale)
+            if localized_entity != entity_key:
+                params["entity"] = localized_entity
+        translated = translate(exc.error_code, locale=locale, **params)
+        if translated != exc.error_code:
+            # Keep detailed English context on generic domain errors unless params match template.
+            if exc.error_code in (
+                "error.common.domain_validation",
+                "error.common.conflict",
+                "error.common.action_denied",
+                "error.plugins.disabled",
+                "error.workflow.approval_required",
+                "error.customfields.validation_failed",
+                "error.ledger.reversal_not_allowed",
+                "error.sales.credit_limit_exceeded",
+            ):
+                detail = f"{translated} ({detail})" if detail else translated
+            else:
+                detail = translated
+    return JSONResponse(
+        status_code=status_code,
+        content={"detail": detail, "error_code": error_code},
+    )
+
+
 @app.exception_handler(NotFoundError)
 async def not_found_handler(_request: Request, exc: NotFoundError) -> JSONResponse:
-    return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+    return _build_error_response(exc, status.HTTP_404_NOT_FOUND, "error.common.not_found")
 
 
 @app.exception_handler(TenancyContextError)
 async def tenancy_context_handler(_request: Request, exc: TenancyContextError) -> JSONResponse:
-    # Fail-closed at the DB layer surfaces here as 403: the caller made a
-    # syntactically valid request but has no authorized tenant context.
-    return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": str(exc)})
+    return _build_error_response(
+        exc, status.HTTP_403_FORBIDDEN, "error.common.tenancy_context_required"
+    )
 
 
 @app.exception_handler(ActionDeniedError)
 async def action_denied_handler(_request: Request, exc: ActionDeniedError) -> JSONResponse:
-    return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": str(exc)})
+    return _build_error_response(exc, status.HTTP_403_FORBIDDEN, "error.common.action_denied")
 
 
 @app.exception_handler(ConflictError)
 async def conflict_handler(_request: Request, exc: ConflictError) -> JSONResponse:
-    return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
+    return _build_error_response(exc, status.HTTP_409_CONFLICT, "error.common.conflict")
 
 
 @app.exception_handler(DomainValidationError)
 async def domain_validation_handler(_request: Request, exc: DomainValidationError) -> JSONResponse:
-    # 422, matching FastAPI's own request-body-validation status code: this
-    # is the same "syntactically fine, semantically rejected" class of
-    # error, just caught by a domain rule instead of the pydantic schema.
-    return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={"detail": str(exc)}
+    return _build_error_response(
+        exc, status.HTTP_422_UNPROCESSABLE_ENTITY, "error.common.domain_validation"
     )
 
 
@@ -374,6 +495,7 @@ app.include_router(customfields_router, prefix="/api/v1")
 app.include_router(workflow_router, prefix="/api/v1")
 app.include_router(integration_router, prefix="/api/v1")
 app.include_router(audit_router, prefix="/api/v1")
+app.include_router(i18n_router, prefix="/api/v1")
 
 
 # ---------------------------------------------------------------------------
@@ -657,6 +779,9 @@ set_workflow_approval_gate(workflow_service.verify_workflow_approval_unchecked)
 set_workflow_target_resolver(workflow_service.resolve_workflow_target_unchecked)
 audit_capture.install_orm_audit_listener()
 set_audit_sink(audit_capture.record_explicit_audit_event)
+set_entity_translation_resolver(i18n_service.resolve_entity_translations_unchecked)
+set_global_translation_resolver(i18n_service.resolve_global_translations_unchecked)
+set_entity_translation_purger(i18n_service.purge_entity_translations_unchecked)
 
 
 # ---------------------------------------------------------------------------
@@ -1021,6 +1146,9 @@ def register_default_export_providers() -> None:
     register_export_provider(BatchEntityType.BOM, _export_boms)
     register_export_provider(BatchEntityType.WORK_ORDER, _export_work_orders)
     register_export_provider(BatchEntityType.AUDIT_LOG, audit_service.export_audit_logs_for_batch)
+    register_export_provider(
+        BatchEntityType.ENTITY_TRANSLATION, i18n_service.export_entity_translations_for_batch
+    )
 
 
 register_default_export_providers()

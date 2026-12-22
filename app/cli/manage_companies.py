@@ -54,6 +54,7 @@ async def create_company(
     code: str,
     name: str,
     functional_currency_code: str = "TWD",
+    default_locale: str = "en",
     *,
     session: AsyncSession | None = None,
 ) -> Company:
@@ -63,6 +64,7 @@ async def create_company(
         code=cleaned_code,
         name=cleaned_name,
         functional_currency_code=functional_currency_code.strip(),
+        default_locale=default_locale.strip(),
     )
     with actor_context(COMPANY_ADMIN_ACTOR):
         if session is not None:
@@ -88,6 +90,12 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         default="TWD",
         help="Company functional currency code (must be an active currency; default: TWD).",
     )
+    parser.add_argument(
+        "--default-locale",
+        dest="default_locale",
+        default="en",
+        help="Company default locale (en, zh-TW; default: en).",
+    )
     return parser.parse_args(effective_argv)
 
 
@@ -103,6 +111,7 @@ async def _main(argv: list[str] | None = None, *, dispose: bool = True) -> int:
             code=args.code,
             name=args.name,
             functional_currency_code=args.functional_currency_code,
+            default_locale=args.default_locale,
         )
         print(
             f"Created Company: id={company.id} code={company.code} "

@@ -45,6 +45,8 @@ class PluginLoadError(AppError):
 class PluginDisabledError(ActionDeniedError):
     """Raised when a tenant accesses a plugin HTTP route/service while it is disabled (HTTP 403)."""
 
+    default_error_code = "error.plugins.disabled"
+
 
 def parse_semver(version: str) -> tuple[int, int, int]:
     """Parse a strict SemVer string 'X.Y.Z' into non-negative integers.

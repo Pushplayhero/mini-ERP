@@ -700,17 +700,18 @@ async def test_migration_0010_and_0011_seed_permissions_and_grant_all_to_admin(
         # + 3 (workflow in 0013) + 3 (integration in 0014)
         # + 10 (purchase/supplier in 0015) + 8 (payables in 0016)
         # + 6 (costing in 0017) + 11 (mrp in 0018) + 11 (taiwan localization in 0020)
-        # + 1 (platform.audit in 0021) + 2 (ledger.fx_revaluation in 0022) = 104
+        # + 1 (platform.audit in 0021) + 2 (ledger.fx_revaluation in 0022)
+        # + 3 (platform.i18n in 0023) = 107
         assert (
-            perm_count == 104
-        ), f"expected exactly 104 permissions in total catalog, got {perm_count}"
+            perm_count == 107
+        ), f"expected exactly 107 permissions in total catalog, got {perm_count}"
 
         admin_grants = await conn.scalar(
             text("SELECT COUNT(*) FROM role_permissions WHERE role_code = 'admin'")
         )
         assert (
-            admin_grants == 104
-        ), f"expected admin role to have all 104 permissions, got {admin_grants}"
+            admin_grants == 107
+        ), f"expected admin role to have all 107 permissions, got {admin_grants}"
 
 
 @pytest.mark.asyncio
@@ -808,7 +809,7 @@ async def test_migration_0011_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
         assert "company_plugins" in table_names
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 104
+        assert perm_count == 107
 
 
 @pytest.mark.asyncio
@@ -926,7 +927,7 @@ async def test_migration_0012_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
         assert "custom_field_definitions" in table_names
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 104
+        assert perm_count == 107
 
 
 @pytest.mark.asyncio
@@ -1202,7 +1203,7 @@ async def test_migration_0013_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
         assert workflow_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 104
+        assert perm_count == 107
 
 
 @pytest.mark.asyncio
@@ -1461,7 +1462,7 @@ async def test_migration_0014_idempotent_downgrade_and_upgrade(
         assert integration_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 104
+        assert perm_count == 107
 
 
 @pytest.mark.asyncio
@@ -1658,7 +1659,7 @@ async def test_migration_0015_downgrade_upgrade_cycle_is_safe(
         assert new_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 104
+        assert perm_count == 107
 
 
 @pytest.mark.asyncio
@@ -1868,7 +1869,7 @@ async def test_migration_0016_downgrade_upgrade_cycle_is_safe(
         assert payables_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 104
+        assert perm_count == 107
 
 
 @pytest.mark.asyncio
@@ -2076,7 +2077,7 @@ async def test_migration_0017_downgrade_upgrade_cycle_is_safe(
         assert costing_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 104
+        assert perm_count == 107
 
 
 @pytest.mark.asyncio
@@ -2277,7 +2278,7 @@ async def test_migration_0018_downgrade_upgrade_cycle_is_safe(
         assert mrp_tables.issubset(table_names)
 
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 104
+        assert perm_count == 107
 
 
 @pytest.mark.asyncio
@@ -2498,7 +2499,7 @@ async def test_migration_0019_downgrade_upgrade_cycle_is_safe(
                 "  AND c.relrowsecurity AND c.relforcerowsecurity"
             )
         )
-        assert forced_count == 57
+        assert forced_count == 58
 
 
 @pytest.mark.asyncio
@@ -2571,7 +2572,7 @@ async def test_migration_0020_schema_and_rls_matches_adr_019(db_engine: AsyncEng
         rls_map = {name: (rls, force) for name, rls, force in rls_rows}
         for tbl in phase4_tables:
             assert rls_map[tbl] == (True, True), f"Expected RLS enabled+forced on {tbl}"
-        assert sum(1 for v in rls_map.values() if v == (True, True)) == 57
+        assert sum(1 for v in rls_map.values() if v == (True, True)) == 58
 
     docs = schema["tw_einvoice_documents"]
     assert "uq_tw_einvoice_docs_ar_invoice_live" in docs["indexes"]
@@ -2668,7 +2669,7 @@ async def test_migration_0020_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
         )
         assert phase4_tables.issubset(table_names)
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 104
+        assert perm_count == 107
         forced_count = await conn.scalar(
             text(
                 "SELECT COUNT(*) FROM pg_class c "
@@ -2677,7 +2678,7 @@ async def test_migration_0020_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
                 "  AND c.relrowsecurity AND c.relforcerowsecurity"
             )
         )
-        assert forced_count == 57
+        assert forced_count == 58
 
 
 @pytest.mark.asyncio
@@ -2827,7 +2828,7 @@ async def test_migration_0021_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
         )
         assert "audit_logs" in table_names
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 104
+        assert perm_count == 107
         forced_count = await conn.scalar(
             text(
                 "SELECT COUNT(*) FROM pg_class c "
@@ -2836,7 +2837,7 @@ async def test_migration_0021_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
                 "  AND c.relrowsecurity AND c.relforcerowsecurity"
             )
         )
-        assert forced_count == 57
+        assert forced_count == 58
 
 
 @pytest.mark.asyncio
@@ -2983,7 +2984,7 @@ async def test_migration_0022_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
         tables = await conn.run_sync(lambda sync_conn: set(inspect(sync_conn).get_table_names()))
         assert {"fx_revaluation_runs", "fx_revaluation_lines"}.issubset(tables)
         perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
-        assert perm_count == 104
+        assert perm_count == 107
         forced_count = await conn.scalar(
             text(
                 "SELECT COUNT(*) FROM pg_class c "
@@ -2992,4 +2993,106 @@ async def test_migration_0022_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEn
                 "  AND c.relrowsecurity AND c.relforcerowsecurity"
             )
         )
-        assert forced_count == 57
+        assert forced_count == 58
+
+
+_BEFORE_MIGRATION_0023 = "a6b7c8d9e0f1"
+
+
+@pytest.mark.asyncio
+async def test_migration_0023_schema_rls_and_constraints_matches_adr_022(
+    db_engine: AsyncEngine,
+) -> None:
+    """Verify migration 0023 adds translation tables, locale defaults, CHECKs,
+    forced RLS (58 tables), and 107 permissions.
+    """
+    from sqlalchemy import inspect
+
+    async with db_engine.connect() as conn:
+        tables = await conn.run_sync(lambda sync_conn: set(inspect(sync_conn).get_table_names()))
+        assert {"entity_translations", "global_translations"}.issubset(tables)
+
+        comp_cols = await conn.run_sync(
+            lambda sync_conn: {c["name"] for c in inspect(sync_conn).get_columns("companies")}
+        )
+        user_cols = await conn.run_sync(
+            lambda sync_conn: {c["name"] for c in inspect(sync_conn).get_columns("users")}
+        )
+        assert "default_locale" in comp_cols
+        assert "preferred_locale" in user_cols
+
+        perm_codes = set((await conn.execute(text("SELECT code FROM permissions"))).scalars().all())
+        assert {
+            "platform.i18n.read",
+            "platform.i18n.manage",
+            "platform.i18n.global_manage",
+        }.issubset(perm_codes)
+
+        rls = (
+            await conn.execute(
+                text(
+                    "SELECT relrowsecurity, relforcerowsecurity FROM pg_class c "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'public' AND c.relname = 'entity_translations'"
+                )
+            )
+        ).one()
+        assert (rls.relrowsecurity, rls.relforcerowsecurity) == (True, True)
+
+
+@pytest.mark.asyncio
+async def test_migration_0023_downgrade_upgrade_cycle_is_safe(db_engine: AsyncEngine) -> None:
+    """Verify downgrade to _BEFORE_MIGRATION_0023 removes i18n tables/cols/perms and
+    upgrade head restores forced RLS (58 tables) and permissions (107).
+    """
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import inspect
+
+    from app.core import db as core_db
+
+    cfg = Config(str(PROJECT_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(PROJECT_ROOT / "alembic"))
+
+    await core_db.dispose_engine()
+    try:
+        await asyncio.to_thread(command.downgrade, cfg, _BEFORE_MIGRATION_0023)
+        engine = core_db.get_engine()
+        async with engine.connect() as conn:
+            tables = await conn.run_sync(
+                lambda sync_conn: set(inspect(sync_conn).get_table_names())
+            )
+            assert "entity_translations" not in tables
+            assert "global_translations" not in tables
+            perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
+            assert perm_count == 104
+            forced_count = await conn.scalar(
+                text(
+                    "SELECT COUNT(*) FROM pg_class c "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'public' AND c.relkind = 'r' "
+                    "  AND c.relrowsecurity AND c.relforcerowsecurity"
+                )
+            )
+            assert forced_count == 57
+
+        await core_db.dispose_engine()
+        await asyncio.to_thread(command.upgrade, cfg, "head")
+    finally:
+        await core_db.dispose_engine()
+
+    engine = core_db.get_engine()
+    async with engine.connect() as conn:
+        tables = await conn.run_sync(lambda sync_conn: set(inspect(sync_conn).get_table_names()))
+        assert {"entity_translations", "global_translations"}.issubset(tables)
+        perm_count = await conn.scalar(text("SELECT COUNT(*) FROM permissions"))
+        assert perm_count == 107
+        forced_count = await conn.scalar(
+            text(
+                "SELECT COUNT(*) FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'public' AND c.relkind = 'r' "
+                "  AND c.relrowsecurity AND c.relforcerowsecurity"
+            )
+        )
+        assert forced_count == 58

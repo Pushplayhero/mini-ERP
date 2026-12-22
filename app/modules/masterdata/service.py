@@ -32,6 +32,7 @@ from app.core.exceptions import (
     TenancyContextError,
 )
 from app.core.fx import ensure_active_currency, resolve_exchange_rate
+from app.core.i18n import TranslatableEntityType, purge_entity_translations
 from app.core.tenancy import require_current_company_id
 from app.modules.masterdata.models import (
     Account,
@@ -324,8 +325,9 @@ async def update_customer(
 async def delete_customer(session: AsyncSession, customer_id: uuid.UUID) -> None:
     require_permission("masterdata.customer.delete")
     customer = await load_customer_unchecked(session, customer_id)
+    await purge_entity_translations(session, TranslatableEntityType.CUSTOMER, customer_id)
     await session.delete(customer)
-    await session.commit()
+    await _commit_or_conflict(session, entity="Customer")
 
 
 # ---------------------------------------------------------------------------
@@ -413,6 +415,7 @@ async def update_supplier(
 async def delete_supplier(session: AsyncSession, supplier_id: uuid.UUID) -> None:
     require_permission("masterdata.supplier.delete")
     supplier = await load_supplier_unchecked(session, supplier_id)
+    await purge_entity_translations(session, TranslatableEntityType.SUPPLIER, supplier_id)
     await session.delete(supplier)
     await _commit_or_conflict(session, entity="Supplier")
 
@@ -486,8 +489,9 @@ async def update_product(
 async def delete_product(session: AsyncSession, product_id: uuid.UUID) -> None:
     require_permission("masterdata.product.delete")
     product = await load_product_unchecked(session, product_id)
+    await purge_entity_translations(session, TranslatableEntityType.PRODUCT, product_id)
     await session.delete(product)
-    await session.commit()
+    await _commit_or_conflict(session, entity="Product")
 
 
 # ---------------------------------------------------------------------------
@@ -559,8 +563,9 @@ async def update_account(
 async def delete_account(session: AsyncSession, account_id: uuid.UUID) -> None:
     require_permission("masterdata.account.delete")
     account = await load_account_unchecked(session, account_id)
+    await purge_entity_translations(session, TranslatableEntityType.ACCOUNT, account_id)
     await session.delete(account)
-    await session.commit()
+    await _commit_or_conflict(session, entity="Account")
 
 
 # ---------------------------------------------------------------------------

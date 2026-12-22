@@ -230,7 +230,13 @@ async def resolve_exchange_rate(
         raise DomainValidationError(
             f"No direct exchange rate found for {src}->{dst} on or before {as_of_date.isoformat()} "
             "(ADR-021: inverse-rate fallback is disabled; register a direct rate or supply "
-            "an explicit exchange_rate)"
+            "an explicit exchange_rate)",
+            error_code="error.fx.rate_not_found",
+            error_params={
+                "from_currency": src,
+                "to_currency": dst,
+                "as_of_date": as_of_date.isoformat(),
+            },
         )
     resolved_rate = round_half_even_10dp(Decimal(str(row.rate)))
     if resolved_rate <= 0:

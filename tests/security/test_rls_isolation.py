@@ -306,3 +306,52 @@ async def test_audit_logs_enforce_rls_isolation_under_mini_erp_app(
                 },
             )
         await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_entity_translations_enforce_rls_isolation_under_mini_erp_app(
+    db_session: AsyncSession,
+) -> None:
+    """`entity_translations` enforces PostgreSQL RLS across tenants and fails closed."""
+    co_a = await create_company(db_session, "RLSI18NA")
+    co_b = await create_company(db_session, "RLSI18NB")
+    await db_session.commit()
+
+    tx_id = str(uuid.uuid4())
+    target_id = str(uuid.uuid4())
+    with company_context(co_a):
+        await db_session.execute(
+            text(
+                "INSERT INTO entity_translations "
+                "(id, company_id, entity_type, entity_id, field_name, locale, translated_value) "
+                "VALUES (:id, :cid, 'customer', :eid, 'name', 'zh-TW', '租戶A客戶')"
+            ),
+            {"id": tx_id, "cid": str(co_a), "eid": target_id},
+        )
+        await db_session.commit()
+
+    assert (await db_session.execute(text("SELECT id FROM entity_translations"))).all() == []
+    with pytest.raises(DBAPIError):
+        await db_session.execute(
+            text(
+                "INSERT INTO entity_translations "
+                "(id, company_id, entity_type, entity_id, field_name, locale, translated_value) "
+                "VALUES (:id, :cid, 'customer', :eid, 'name', 'zh-TW', '偷寫')"
+            ),
+            {"id": str(uuid.uuid4()), "cid": str(co_a), "eid": target_id},
+        )
+    await db_session.rollback()
+
+    with company_context(co_b):
+        assert (await db_session.execute(text("SELECT id FROM entity_translations"))).all() == []
+        with pytest.raises(DBAPIError):
+            await db_session.execute(
+                text(
+                    "INSERT INTO entity_translations "
+                    "(id, company_id, entity_type, entity_id, field_name, "
+                    "locale, translated_value) "
+                    "VALUES (:id, :cid, 'customer', :eid, 'name', 'zh-TW', '偽造')"
+                ),
+                {"id": str(uuid.uuid4()), "cid": str(co_a), "eid": target_id},
+            )
+        await db_session.rollback()

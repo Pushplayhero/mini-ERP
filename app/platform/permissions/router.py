@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.authorization import Authenticated, Public
 from app.core.db import get_db_session
+from app.core.i18n import SupportedLocale, current_locale, translate
 from app.platform.permissions import service
 from app.platform.permissions.schemas import (
     LoginRequest,
@@ -24,6 +25,8 @@ from app.platform.permissions.schemas import (
     RotateSessionResponse,
     SwitchCompanyRequest,
     SwitchCompanyResponse,
+    UpdateLocaleRequest,
+    UpdateLocaleResponse,
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -34,6 +37,12 @@ DbSession = Annotated[AsyncSession, Depends(get_db_session)]
 def _set_no_store_headers(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
+
+
+def _auth_error_detail(key: str, fallback: str) -> str:
+    if current_locale() == SupportedLocale.ZH_TW:
+        return translate(key)
+    return fallback
 
 
 @router.post("/login", response_model=LoginResponse, dependencies=[Depends(Public())])
@@ -51,7 +60,10 @@ async def login(
     if not allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many login attempts. Try again later.",
+            detail=_auth_error_detail(
+                "error.auth.too_many_login_attempts",
+                "Too many login attempts. Try again later.",
+            ),
             headers={"Retry-After": str(retry_after)},
         )
 
@@ -68,13 +80,25 @@ async def login(
                 user_agent=user_agent,
             )
     except service.InvalidCredentialsError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=_auth_error_detail("error.auth.invalid_credentials", str(exc)),
+        ) from exc
     except service.NoCompanyEntitlementError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=_auth_error_detail("error.auth.no_company_entitlement", str(exc)),
+        ) from exc
     except service.AmbiguousCompanySelectionError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_auth_error_detail("error.auth.ambiguous_company_selection", str(exc)),
+        ) from exc
     except service.CompanyNotEntitledError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=_auth_error_detail("error.auth.company_not_entitled", str(exc)),
+        ) from exc
 
     return LoginResponse(
         access_token=result.raw_token,
@@ -97,11 +121,20 @@ async def switch_company_endpoint(
     try:
         active_company_id = await service.switch_company(session, payload.company_id)
     except service.CompanyNotEntitledError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=_auth_error_detail("error.auth.company_not_entitled", str(exc)),
+        ) from exc
     except service.UserDisabledError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=_auth_error_detail("error.auth.user_disabled", str(exc)),
+        ) from exc
     except service.InvalidSessionError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=_auth_error_detail("error.auth.invalid_session", str(exc)),
+        ) from exc
 
     return SwitchCompanyResponse(active_company_id=active_company_id)
 
@@ -119,9 +152,15 @@ async def rotate_session_endpoint(
     try:
         result = await service.rotate_session(session)
     except service.UserDisabledError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=_auth_error_detail("error.auth.user_disabled", str(exc)),
+        ) from exc
     except service.InvalidSessionError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=_auth_error_detail("error.auth.invalid_session", str(exc)),
+        ) from exc
 
     return RotateSessionResponse(
         access_token=result.raw_token,
@@ -142,7 +181,10 @@ async def logout_endpoint(response: Response, session: DbSession) -> None:
     try:
         await service.logout(session)
     except service.InvalidSessionError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=_auth_error_detail("error.auth.invalid_session", str(exc)),
+        ) from exc
 
 
 @router.post(
@@ -156,6 +198,40 @@ async def logout_all_endpoint(response: Response, session: DbSession) -> None:
     try:
         await service.logout_all(session)
     except service.UserDisabledError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=_auth_error_detail("error.auth.user_disabled", str(exc)),
+        ) from exc
     except service.InvalidSessionError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=_auth_error_detail("error.auth.invalid_session", str(exc)),
+        ) from exc
+
+
+@router.patch(
+    "/me/locale",
+    response_model=UpdateLocaleResponse,
+    dependencies=[Depends(Authenticated())],
+)
+async def update_my_locale_endpoint(
+    response: Response,
+    payload: UpdateLocaleRequest,
+    session: DbSession,
+) -> UpdateLocaleResponse:
+    _set_no_store_headers(response)
+    try:
+        user_id, preferred_locale = await service.update_user_locale(
+            session, payload.preferred_locale
+        )
+    except service.UserDisabledError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=_auth_error_detail("error.auth.user_disabled", str(exc)),
+        ) from exc
+    except service.InvalidSessionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=_auth_error_detail("error.auth.invalid_session", str(exc)),
+        ) from exc
+    return UpdateLocaleResponse(user_id=user_id, preferred_locale=preferred_locale)

@@ -36,6 +36,7 @@ AUDITED_ORM_TABLES: dict[str, str] = {
     "cost_moves": "cost_move",
     "custom_field_definitions": "custom_field_definition",
     "customers": "customer",
+    "entity_translations": "entity_translation",
     "fx_revaluation_lines": "fx_revaluation_line",
     "fx_revaluation_runs": "fx_revaluation_run",
     "integration_batch_jobs": "integration_batch_job",

@@ -71,6 +71,12 @@ class Company(Base, TimestampAuditMixin, CustomDataMixin):
     """The multi-company tenant root. Never itself tenant-scoped."""
 
     __tablename__ = "companies"
+    __table_args__ = (
+        CheckConstraint(
+            "default_locale IN ('en', 'zh-TW')",
+            name="ck_companies_default_locale_valid",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         PGUUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -79,6 +85,9 @@ class Company(Base, TimestampAuditMixin, CustomDataMixin):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     functional_currency_code: Mapped[str] = mapped_column(
         String(3), ForeignKey("currencies.code"), nullable=False
+    )
+    default_locale: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="en", server_default="en"
     )
     is_active: Mapped[bool] = mapped_column(SQLBoolean, nullable=False, default=True)
 

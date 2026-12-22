@@ -36,8 +36,10 @@ from app.core.authorization import (
     require_current_actor,
 )
 from app.core.exceptions import AppError
+from app.core.i18n import parse_locale_or_raise
 from app.core.settings import Settings, get_settings
 from app.core.tenancy import company_context
+from app.modules.masterdata.models import Company
 from app.platform.permissions.context import (
     InvalidSessionError as InvalidSessionError,  # noqa: PLC0414
 )
@@ -138,6 +140,8 @@ class ResolvedActor:
     actor_context: ActorContext
     session_id: uuid.UUID
     active_company_id: uuid.UUID
+    preferred_locale: str | None = None
+    company_default_locale: str | None = None
 
 
 def _session_invalidation_reason(
@@ -325,11 +329,19 @@ async def resolve_actor(session: AsyncSession, raw_token: str) -> ResolvedActor:
         )
         await session.commit()
 
+    company_default_locale = (
+        await session.execute(
+            select(Company.default_locale).where(Company.id == session_row.active_company_id)
+        )
+    ).scalar_one_or_none()
+
     actor_ctx = ActorContext(user_id=user.id, permission_codes=permission_codes)
     return ResolvedActor(
         actor_context=actor_ctx,
         session_id=session_row.id,
         active_company_id=session_row.active_company_id,
+        preferred_locale=user.preferred_locale,
+        company_default_locale=company_default_locale,
     )
 
 
@@ -648,6 +660,45 @@ async def add_user_with_grant(
     session.add(grant)
     await session.flush()
     return user
+
+
+async def update_user_locale(
+    session: AsyncSession,
+    preferred_locale: str | None,
+) -> tuple[uuid.UUID, str | None]:
+    """Persist or clear the authenticated user's `preferred_locale` and emit audit log."""
+    settings = get_settings()
+    now = datetime.now(UTC)
+    session_row, user = await _lock_owned_active_session(session, now=now, settings=settings)
+
+    normalized: str | None = (
+        None if preferred_locale is None else parse_locale_or_raise(preferred_locale).value
+    )
+    before_locale = user.preferred_locale
+    if before_locale == normalized:
+        await session.commit()
+        return user.id, normalized
+
+    user.preferred_locale = normalized
+    with company_context(session_row.active_company_id):
+        await record_audit_event(
+            session,
+            AuditEventSpec(
+                entity_type="user",
+                entity_id=str(user.id),
+                action=AuditAction.AUTH_UPDATE_LOCALE.value,
+                source=AuditSource.AUTH,
+                before_state={"preferred_locale": before_locale},
+                after_state={"preferred_locale": normalized},
+                company_id=session_row.active_company_id,
+                actor_id=user.id,
+                actor_is_system=False,
+                session_id=session_row.id,
+            ),
+        )
+        await session.flush()
+    await session.commit()
+    return user.id, normalized
 
 
 async def count_users(session: AsyncSession) -> int:

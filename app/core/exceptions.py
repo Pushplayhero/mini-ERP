@@ -7,9 +7,24 @@ FastAPI exception handlers.
 
 from __future__ import annotations
 
+from typing import Any
+
 
 class AppError(Exception):
     """Base class for all application-raised errors."""
+
+    default_error_code: str = "error.common.domain_validation"
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        error_code: str | None = None,
+        error_params: dict[str, Any] | None = None,
+    ) -> None:
+        self.error_code = error_code or self.default_error_code
+        self.error_params = dict(error_params) if error_params is not None else None
+        super().__init__(message)
 
 
 class TenancyContextError(AppError):
@@ -19,6 +34,8 @@ class TenancyContextError(AppError):
     company context must never silently return an unfiltered (or empty)
     result set — it must raise.
     """
+
+    default_error_code = "error.common.tenancy_context_required"
 
 
 class ActionDeniedError(AppError):
@@ -32,18 +49,28 @@ class ActionDeniedError(AppError):
     not include the requested action (authenticated but unauthorized, 403).
     """
 
+    default_error_code = "error.common.action_denied"
+
 
 class NotFoundError(AppError):
     """Requested entity does not exist (or is not visible in the current tenant)."""
 
+    default_error_code = "error.common.not_found"
+
     def __init__(self, entity: str, entity_id: object) -> None:
         self.entity = entity
         self.entity_id = entity_id
-        super().__init__(f"{entity} {entity_id!r} not found")
+        super().__init__(
+            f"{entity} {entity_id!r} not found",
+            error_code="error.common.not_found",
+            error_params={"entity": entity, "entity_id": entity_id},
+        )
 
 
 class ConflictError(AppError):
     """A uniqueness/state constraint was violated (maps to HTTP 409)."""
+
+    default_error_code = "error.common.conflict"
 
 
 class DomainValidationError(AppError):
@@ -57,6 +84,8 @@ class DomainValidationError(AppError):
     defense-in-depth backstop for any writer that bypasses this service.
     """
 
+    default_error_code = "error.common.domain_validation"
+
 
 class PeriodNotOpenError(ConflictError):
     """Posting targets an accounting period that is closed or does not exist (HTTP 409).
@@ -66,10 +95,17 @@ class PeriodNotOpenError(ConflictError):
     same 409 handler without extra registration in `app.main`.
     """
 
+    default_error_code = "error.ledger.period_not_open"
+
     def __init__(self, year: int, month: int, *, reason: str) -> None:
         self.year = year
         self.month = month
-        super().__init__(f"No open accounting period for {year:04d}-{month:02d} ({reason})")
+        self.reason = reason
+        super().__init__(
+            f"No open accounting period for {year:04d}-{month:02d} ({reason})",
+            error_code="error.ledger.period_not_open",
+            error_params={"year": year, "month": month, "reason": reason},
+        )
 
 
 class ReversalNotAllowedError(ConflictError):
@@ -78,6 +114,8 @@ class ReversalNotAllowedError(ConflictError):
     Either the target entry has already been reversed once (`reversal_of_id`
     is `UNIQUE`), or the target entry is itself a reversal entry.
     """
+
+    default_error_code = "error.ledger.reversal_not_allowed"
 
 
 class CreditLimitExceededError(ConflictError):
@@ -95,6 +133,8 @@ class CreditLimitExceededError(ConflictError):
     indistinguishable, to `app.main`'s handlers, from any other
     `ConflictError` a module might raise.
     """
+
+    default_error_code = "error.sales.credit_limit_exceeded"
 
 
 class SecretEncryptionConfigError(AppError, RuntimeError):

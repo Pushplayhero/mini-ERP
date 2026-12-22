@@ -87,6 +87,7 @@ known-first-party = ["app"]
 # a code smell to fix.
 "tests/e2e/*" = ["PLR0915"]
 "alembic/*" = ["ARG001", "N999"]
+"app/core/i18n_catalog.py" = ["RUF001"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -235,6 +236,7 @@ forbidden_modules = [
     "app.platform.workflow",
     "app.platform.integration",
     "app.platform.audit",
+    "app.platform.i18n",
     "app.main",
     "app.cli",
 ]
@@ -259,6 +261,7 @@ forbidden_modules = [
     "app.platform.workflow",
     "app.platform.integration",
     "app.platform.audit",
+    "app.platform.i18n",
     "app.main",
     "app.cli",
 ]
@@ -283,6 +286,7 @@ forbidden_modules = [
     "app.platform.workflow",
     "app.platform.integration",
     "app.platform.audit",
+    "app.platform.i18n",
     "app.main",
     "app.cli",
 ]
@@ -307,6 +311,7 @@ forbidden_modules = [
     "app.platform.customfields",
     "app.platform.integration",
     "app.platform.audit",
+    "app.platform.i18n",
     "app.main",
     "app.cli",
 ]
@@ -331,6 +336,7 @@ forbidden_modules = [
     "app.platform.customfields",
     "app.platform.workflow",
     "app.platform.audit",
+    "app.platform.i18n",
     "app.main",
     "app.cli",
 ]
@@ -355,6 +361,32 @@ forbidden_modules = [
     "app.platform.customfields",
     "app.platform.workflow",
     "app.platform.integration",
+    "app.platform.i18n",
+    "app.main",
+    "app.cli",
+]
+
+# ADR-022 Decision 1: platform.i18n dependency contract
+[[tool.importlinter.contracts]]
+name = "platform.i18n may depend on core and masterdata only"
+type = "forbidden"
+source_modules = ["app.platform.i18n"]
+forbidden_modules = [
+    "app.modules.sales",
+    "app.modules.purchase",
+    "app.modules.inventory",
+    "app.modules.costing",
+    "app.modules.mrp",
+    "app.modules.receivables",
+    "app.modules.payables",
+    "app.modules.ledger",
+    "app.plugins",
+    "app.platform.permissions",
+    "app.platform.plugins",
+    "app.platform.customfields",
+    "app.platform.workflow",
+    "app.platform.integration",
+    "app.platform.audit",
     "app.main",
     "app.cli",
 ]
@@ -444,6 +476,7 @@ protected_modules = [
     "app.platform.workflow",
     "app.platform.integration",
     "app.platform.audit",
+    "app.platform.i18n",
     "app.plugins",
     "app.plugins.tw_common",
     "app.plugins.tw_einvoice",

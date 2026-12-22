@@ -98,6 +98,7 @@ class BalanceSheetReport(BaseModel):
     as_of_date: date
     roc_date_label: str
     currency_code: str
+    locale: str = "en"
     assets: list[StatementLineNode]
     liabilities: list[StatementLineNode]
     equity: list[StatementLineNode]
@@ -119,6 +120,7 @@ class IncomeStatementReport(BaseModel):
     end_date: date
     roc_period_label: str
     currency_code: str
+    locale: str = "en"
     operating_revenue: list[StatementLineNode]
     operating_costs: list[StatementLineNode]
     operating_expenses: list[StatementLineNode]
@@ -170,6 +172,7 @@ class GeneralLedgerReport(BaseModel):
     start_date: date
     end_date: date
     currency_code: str
+    locale: str = "en"
     accounts: list[GeneralLedgerAccountReport]
 
 

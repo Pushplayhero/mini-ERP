@@ -43,3 +43,14 @@ class RotateSessionResponse(BaseModel):
     user_id: uuid.UUID
     active_company_id: uuid.UUID
     expires_at: datetime
+
+
+class UpdateLocaleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    preferred_locale: str | None = Field(default=None, max_length=32)
+
+
+class UpdateLocaleResponse(BaseModel):
+    user_id: uuid.UUID
+    preferred_locale: str | None

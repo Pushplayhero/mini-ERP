@@ -115,6 +115,8 @@ class WorkflowApprovalRequiredError(ConflictError):
     Subclasses ConflictError so it automatically maps to HTTP 409 Conflict.
     """
 
+    default_error_code = "error.workflow.approval_required"
+
 
 class WorkflowApprovalGate(Protocol):
     """Protocol for verifying that an approved workflow instance exists before state transition."""

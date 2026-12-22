@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.authorization import current_actor_or_none, require_permission
 from app.core.exceptions import ConflictError, DomainValidationError
+from app.core.i18n import TranslatableEntityType, current_locale, resolve_entity_translations
 from app.core.plugins import resolve_plugin_config_or_raise
 from app.core.tenancy import require_current_company_id
 from app.modules.ledger import service as ledger_service
@@ -203,7 +204,9 @@ def _group_nodes(
     items: list[tuple[StatementSlot, AccountBalanceRow, Decimal]],
     *,
     include_zero: bool,
+    account_name_overrides: dict[uuid.UUID, str] | None = None,
 ) -> list[StatementLineNode]:
+    overrides = account_name_overrides or {}
     grouped: dict[tuple[str, str], tuple[StatementSlot, list[AccountBreakdownItem], Decimal]] = {}
     for slot, acct_row, amt in items:
         if not include_zero and amt == _ZERO:
@@ -215,7 +218,7 @@ def _group_nodes(
         accts.append(
             AccountBreakdownItem(
                 account_code=acct_row.account_code,
-                account_name=acct_row.account_name,
+                account_name=overrides.get(acct_row.account_id, acct_row.account_name),
                 amount=fmt_dec(amt),
             )
         )
@@ -252,6 +255,14 @@ async def get_balance_sheet(
         session, start_date=None, end_date=as_of_date
     )
     overrides = await _load_custom_slots(session, std)
+    active_locale = current_locale()
+    acct_names = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.ACCOUNT,
+        [row.account_id for row in balances],
+        field_name="name",
+        locale=active_locale,
+    )
 
     asset_items: list[tuple[StatementSlot, AccountBalanceRow, Decimal]] = []
     liab_items: list[tuple[StatementSlot, AccountBalanceRow, Decimal]] = []
@@ -279,9 +290,21 @@ async def get_balance_sheet(
         elif row.account_type == "expense":
             accumulated_pl -= amt_debit
 
-    assets_nodes = _group_nodes(asset_items, include_zero=cfg.include_zero_balance_lines)
-    liab_nodes = _group_nodes(liab_items, include_zero=cfg.include_zero_balance_lines)
-    equity_nodes = _group_nodes(equity_items, include_zero=cfg.include_zero_balance_lines)
+    assets_nodes = _group_nodes(
+        asset_items,
+        include_zero=cfg.include_zero_balance_lines,
+        account_name_overrides=acct_names,
+    )
+    liab_nodes = _group_nodes(
+        liab_items,
+        include_zero=cfg.include_zero_balance_lines,
+        account_name_overrides=acct_names,
+    )
+    equity_nodes = _group_nodes(
+        equity_items,
+        include_zero=cfg.include_zero_balance_lines,
+        account_name_overrides=acct_names,
+    )
 
     if cfg.include_zero_balance_lines or accumulated_pl != _ZERO:
         ni_slot = get_net_income_slot(std)
@@ -307,6 +330,7 @@ async def get_balance_sheet(
         as_of_date=as_of_date,
         roc_date_label=format_roc_date(as_of_date, roc_format=cfg.roc_year_format),
         currency_code=company.functional_currency_code,
+        locale=active_locale.value,
         assets=assets_nodes,
         liabilities=liab_nodes,
         equity=equity_nodes,
@@ -340,6 +364,14 @@ async def get_income_statement(
         session, start_date=start_date, end_date=end_date
     )
     overrides = await _load_custom_slots(session, std)
+    active_locale = current_locale()
+    acct_names = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.ACCOUNT,
+        [row.account_id for row in balances],
+        field_name="name",
+        locale=active_locale,
+    )
 
     buckets: dict[str, list[tuple[StatementSlot, AccountBalanceRow, Decimal]]] = {
         "operating_revenue": [],
@@ -378,19 +410,32 @@ async def get_income_statement(
         end_date=end_date,
         roc_period_label=period_label,
         currency_code=company.functional_currency_code,
+        locale=active_locale.value,
         operating_revenue=_group_nodes(
-            buckets["operating_revenue"], include_zero=cfg.include_zero_balance_lines
+            buckets["operating_revenue"],
+            include_zero=cfg.include_zero_balance_lines,
+            account_name_overrides=acct_names,
         ),
         operating_costs=_group_nodes(
-            buckets["operating_costs"], include_zero=cfg.include_zero_balance_lines
+            buckets["operating_costs"],
+            include_zero=cfg.include_zero_balance_lines,
+            account_name_overrides=acct_names,
         ),
         operating_expenses=_group_nodes(
-            buckets["operating_expenses"], include_zero=cfg.include_zero_balance_lines
+            buckets["operating_expenses"],
+            include_zero=cfg.include_zero_balance_lines,
+            account_name_overrides=acct_names,
         ),
         non_operating=_group_nodes(
-            buckets["non_operating"], include_zero=cfg.include_zero_balance_lines
+            buckets["non_operating"],
+            include_zero=cfg.include_zero_balance_lines,
+            account_name_overrides=acct_names,
         ),
-        income_tax=_group_nodes(buckets["income_tax"], include_zero=cfg.include_zero_balance_lines),
+        income_tax=_group_nodes(
+            buckets["income_tax"],
+            include_zero=cfg.include_zero_balance_lines,
+            account_name_overrides=acct_names,
+        ),
         total_operating_revenue=fmt_dec(totals["operating_revenue"]),
         total_operating_costs=fmt_dec(totals["operating_costs"]),
         gross_profit=fmt_dec(gross_profit),
@@ -437,6 +482,15 @@ async def get_general_ledger(
     for ln in raw_lines:
         lines_by_acct.setdefault(ln.account_id, []).append(ln)
 
+    active_locale = current_locale()
+    acct_names = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.ACCOUNT,
+        [bal.account_id for bal in balances],
+        field_name="name",
+        locale=active_locale,
+    )
+
     target_code = account_code.strip() if account_code else None
     account_reports: list[GeneralLedgerAccountReport] = []
     for bal in balances:
@@ -469,7 +523,7 @@ async def get_general_ledger(
             GeneralLedgerAccountReport(
                 account_id=bal.account_id,
                 account_code=bal.account_code,
-                account_name=bal.account_name,
+                account_name=acct_names.get(bal.account_id, bal.account_name),
                 account_type=bal.account_type,
                 opening_balance=fmt_dec(opening),
                 closing_balance=fmt_dec(running),
@@ -483,5 +537,6 @@ async def get_general_ledger(
         start_date=start_date,
         end_date=end_date,
         currency_code=company.functional_currency_code,
+        locale=active_locale.value,
         accounts=account_reports,
     )

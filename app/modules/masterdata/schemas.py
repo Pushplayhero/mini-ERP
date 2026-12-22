@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.core.i18n import parse_locale_or_raise
 from app.modules.masterdata.models import AccountType
 
 # Week 8 addition (flagged by the README audit — HANDOFF.md doctrine
@@ -58,6 +59,7 @@ class CompanyCreate(BaseModel):
     code: str = Field(max_length=32)
     name: str = Field(max_length=255)
     functional_currency_code: str = Field(min_length=3, max_length=3)
+    default_locale: str = Field(default="en", max_length=32)
     is_active: bool = True
     custom_data: dict[str, Any] = Field(default_factory=dict)
 
@@ -66,11 +68,22 @@ class CompanyCreate(BaseModel):
     def _normalize_functional_currency(cls, value: str) -> str:
         return _normalize_iso_currency(value)
 
+    @field_validator("default_locale")
+    @classmethod
+    def _normalize_default_locale(cls, value: str) -> str:
+        return parse_locale_or_raise(value).value
+
 
 class CompanyUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=255)
+    default_locale: str | None = Field(default=None, max_length=32)
     is_active: bool | None = None
     custom_data: dict[str, Any] | None = None
+
+    @field_validator("default_locale")
+    @classmethod
+    def _normalize_default_locale_opt(cls, value: str | None) -> str | None:
+        return None if value is None else parse_locale_or_raise(value).value
 
 
 class CompanyRead(BaseModel):
@@ -80,6 +93,7 @@ class CompanyRead(BaseModel):
     code: str
     name: str
     functional_currency_code: str
+    default_locale: str
     is_active: bool
     custom_data: dict[str, Any]
     created_at: datetime

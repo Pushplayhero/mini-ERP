@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.authorization import RequiresPermission
 from app.core.db import get_db_session
 from app.core.exceptions import ConflictError
+from app.core.i18n import TranslatableEntityType, resolve_entity_translations
 from app.modules.mrp import service
 from app.modules.mrp.models import WorkOrderStatus
 from app.modules.mrp.schemas import (
@@ -86,7 +87,17 @@ async def list_boms(
     active_only: bool = False,
 ) -> list[BomRead]:
     boms = await service.list_boms(session, product_id=product_id, active_only=active_only)
-    return [BomRead.model_validate(b) for b in boms]
+    tx_map = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.BOM,
+        [b.id for b in boms],
+        field_name="notes",
+    )
+    return [
+        (dto.model_copy(update={"notes": tx_map[b.id]}) if b.id in tx_map else dto)
+        for b in boms
+        for dto in (BomRead.model_validate(b),)
+    ]
 
 
 @router.get(
@@ -96,7 +107,14 @@ async def list_boms(
 )
 async def get_bom(bom_id: uuid.UUID, session: DbSession) -> BomRead:
     bom = await service.get_bom(session, bom_id)
-    return BomRead.model_validate(bom)
+    dto = BomRead.model_validate(bom)
+    tx_map = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.BOM,
+        [bom.id],
+        field_name="notes",
+    )
+    return dto.model_copy(update={"notes": tx_map[bom.id]}) if bom.id in tx_map else dto
 
 
 @router.patch(

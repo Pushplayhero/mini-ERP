@@ -230,6 +230,8 @@ async def _clean_tenant_tables(
                 "customers, suppliers, products, accounts, outbox, company_plugins, "
                 "custom_field_definitions, "
                 "workflow_approval_logs, workflow_instances, workflow_steps, workflow_definitions, "
+                "fx_revaluation_lines, fx_revaluation_runs, "
+                "entity_translations, global_translations, "
                 "audit_logs, "
                 "companies, "
                 # ADR-009 / WEEK9 Slice B: `users` is real per-test data (an
@@ -351,6 +353,9 @@ ALL_ADMIN_PERMISSION_CODES: frozenset[str] = frozenset(
         "platform.integration.manage",
         "platform.integration.import",
         "platform.audit.read",
+        "platform.i18n.read",
+        "platform.i18n.manage",
+        "platform.i18n.global_manage",
         "tw_einvoice.config.manage",
         "tw_einvoice.track.read",
         "tw_einvoice.track.manage",

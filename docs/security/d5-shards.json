@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "expected_total_files": 384,
+  "expected_total_files": 398,
   "common_knowledge_base": [
     "SECURITY.md",
     "docs/security/threat-model.md",
@@ -10,7 +10,7 @@
     "micro-v2": {
       "schema_version": "2.0",
       "activation": "active",
-      "expected_total_files": 384,
+      "expected_total_files": 398,
       "model": "gpt-5.6-sol",
       "effort": "high",
       "session_capacity": 3,
@@ -41,7 +41,7 @@
       ],
       "units": {
         "u01_identity": {
-          "expected_file_count": 74,
+          "expected_file_count": 81,
           "paths": [
             "app/platform",
             "app/core/authorization.py",
@@ -78,13 +78,15 @@
           ]
         },
         "u03_events_hooks": {
-          "expected_file_count": 20,
+          "expected_file_count": 23,
           "paths": [
             "app/core/audit.py",
             "app/core/customfields.py",
             "app/core/events.py",
             "app/core/fx.py",
             "app/core/hooks.py",
+            "app/core/i18n.py",
+            "app/core/i18n_catalog.py",
             "app/core/integration.py",
             "app/core/locking.py",
             "app/core/plugin_routing.py",
@@ -97,6 +99,7 @@
             "tests/core/test_events.py",
             "tests/core/test_fx.py",
             "tests/core/test_hooks.py",
+            "tests/core/test_i18n_port.py",
             "tests/core/test_integration_port.py",
             "tests/core/test_plugins_port.py",
             "tests/core/test_workflow_port.py"
@@ -186,7 +189,7 @@
           ]
         },
         "u10_migrations": {
-          "expected_file_count": 27,
+          "expected_file_count": 28,
           "paths": [
             "alembic",
             "alembic.ini",
@@ -194,7 +197,7 @@
           ]
         },
         "u11_operations_e2e": {
-          "expected_file_count": 36,
+          "expected_file_count": 38,
           "paths": [
             "app/cli/__init__.py",
             "app/cli/demo_o2c.py",
@@ -205,6 +208,7 @@
             "app/cli/manage_reference_data.py",
             "app/cli/manage_audit.py",
             "app/cli/manage_companies.py",
+            "app/cli/manage_i18n.py",
             "app/cli/manage_plugins.py",
             "app/cli/manage_custom_fields.py",
             "app/cli/manage_workflows.py",
@@ -224,7 +228,7 @@
           ]
         },
         "u13_governance": {
-          "expected_file_count": 37,
+          "expected_file_count": 38,
           "paths": [
             ".github/workflows",
             ".gitignore",
@@ -247,6 +251,7 @@
             "docs/adr/ADR-019-phase4-taiwan-localization.md",
             "docs/adr/ADR-020-platform-audit.md",
             "docs/adr/ADR-021-multicurrency-fx-settlement-and-revaluation.md",
+            "docs/adr/ADR-022-platform-i18n.md",
             "docs/adr/PHASE2-platform-architecture-overview.md",
             "docs/adr/PHASE3-suites-architecture-overview.md",
             "docs/adr/README.md",
@@ -273,7 +278,7 @@
   "shards": [
     {
       "id": "a_identity_runtime",
-      "expected_file_count": 103,
+      "expected_file_count": 113,
       "max_cost_usd": 11.75,
       "paths": [
         "app/__init__.py",
@@ -337,7 +342,7 @@
     },
     {
       "id": "d_masterdata_ops_migrations",
-      "expected_file_count": 75,
+      "expected_file_count": 78,
       "max_cost_usd": 11.75,
       "paths": [
         "app/modules/masterdata",
@@ -350,6 +355,7 @@
         "app/cli/manage_reference_data.py",
         "app/cli/manage_audit.py",
         "app/cli/manage_companies.py",
+        "app/cli/manage_i18n.py",
         "app/cli/manage_plugins.py",
         "app/cli/manage_custom_fields.py",
         "app/cli/manage_workflows.py",
@@ -377,7 +383,7 @@
     },
     {
       "id": "e_docs_governance",
-      "expected_file_count": 39,
+      "expected_file_count": 40,
       "max_cost_usd": 11.75,
       "paths": [
         ".github/workflows",
@@ -403,6 +409,7 @@
         "docs/adr/ADR-019-phase4-taiwan-localization.md",
         "docs/adr/ADR-020-platform-audit.md",
         "docs/adr/ADR-021-multicurrency-fx-settlement-and-revaluation.md",
+        "docs/adr/ADR-022-platform-i18n.md",
         "docs/adr/PHASE2-platform-architecture-overview.md",
         "docs/adr/PHASE3-suites-architecture-overview.md",
         "docs/adr/README.md",

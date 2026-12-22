@@ -86,6 +86,7 @@ from app.core.authorization import ActorContext, actor_context
 from app.core.customfields import CustomFieldType
 from app.core.db import dispose_engine, get_session_factory
 from app.core.exceptions import ConflictError
+from app.core.i18n import GlobalTranslatableEntityType, TranslatableEntityType
 from app.core.settings import get_settings
 from app.core.tenancy import company_context
 from app.modules.inventory import service as inventory_service
@@ -112,6 +113,12 @@ from app.modules.sales.models import SalesOrder, SalesOrderStatus
 from app.modules.sales.schemas import SalesOrderCreate, SalesOrderLineCreate
 from app.platform.customfields import service as customfields_service
 from app.platform.customfields.schemas import CustomFieldDefinitionCreate
+from app.platform.i18n import service as i18n_service
+from app.platform.i18n.schemas import (
+    EntityTranslationBulkUpsert,
+    EntityTranslationUpsertItem,
+    GlobalTranslationUpsertItem,
+)
 
 logger = logging.getLogger("app.cli.seed_demo")
 
@@ -150,6 +157,9 @@ DEMO_SEED_ACTOR = ActorContext(
             "receivables.payment.allocate",
             "platform.customfield.read",
             "platform.customfield.manage",
+            "platform.i18n.read",
+            "platform.i18n.manage",
+            "platform.i18n.global_manage",
         }
     ),
     is_system_actor=True,
@@ -178,6 +188,23 @@ _STANDARD_CHART = (
     ("5000", "COGS", AccountType.EXPENSE),
     ("5110", "Purchase Price Variance", AccountType.EXPENSE),
 )
+_STANDARD_ACCOUNT_ZH_TW: dict[str, str] = {
+    "1000": "現金",
+    "1100": "應收帳款",
+    "1260": "進項稅額",
+    "1300": "存貨",
+    "1310": "在製品",
+    "2000": "應付帳款",
+    "2110": "暫估應付帳款",
+    "2204": "銷項稅額",
+    "4000": "銷貨收入",
+    "5000": "銷貨成本",
+    "5110": "採購價差",
+    "7130": "已實現兌換利益",
+    "7135": "未實現兌換利益",
+    "7530": "已實現兌換損失",
+    "7535": "未實現兌換損失",
+}
 _UNIT_PRICE = Decimal("100")
 _STANDARD_COST = Decimal("30")
 _DESIRED_FINAL_ON_HAND = Decimal("100")
@@ -375,9 +402,48 @@ async def _ensure_account(
     )
 
 
+async def _ensure_i18n_translations(session: AsyncSession) -> None:
+    """Idempotently seed baseline Traditional Chinese (`zh-TW`) display labels."""
+    await i18n_service.upsert_global_translation(
+        session,
+        GlobalTranslationUpsertItem(
+            entity_type=GlobalTranslatableEntityType.CURRENCY,
+            entity_key="TWD",
+            locale="zh-TW",
+            translated_value="新台幣",
+        ),
+    )
+    await i18n_service.upsert_global_translation(
+        session,
+        GlobalTranslationUpsertItem(
+            entity_type=GlobalTranslatableEntityType.UOM,
+            entity_key="EA",
+            locale="zh-TW",
+            translated_value="個",
+        ),
+    )
+    accounts = await masterdata_service.list_accounts(session)
+    items = [
+        EntityTranslationUpsertItem(
+            entity_type=TranslatableEntityType.ACCOUNT,
+            entity_id=acct.id,
+            field_name="name",
+            locale="zh-TW",
+            translated_value=_STANDARD_ACCOUNT_ZH_TW[acct.code],
+        )
+        for acct in accounts
+        if acct.code in _STANDARD_ACCOUNT_ZH_TW
+    ]
+    if items:
+        await i18n_service.upsert_entity_translations(
+            session, EntityTranslationBulkUpsert(items=items)
+        )
+
+
 async def _ensure_chart_and_period(session: AsyncSession) -> None:
     for code, name, acct_type in _STANDARD_CHART:
         await _ensure_account(session, code, name, acct_type)
+    await _ensure_i18n_translations(session)
 
     today = date.today()
     await _get_or_create(

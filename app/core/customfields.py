@@ -55,6 +55,8 @@ class CustomFieldEntityType(StrEnum):
 class CustomFieldValidationError(DomainValidationError):
     """Raised when custom_data violates registered definitions or validation rules."""
 
+    default_error_code = "error.customfields.validation_failed"
+
 
 class CustomDataValidator(Protocol):
     """Protocol for the runtime custom fields validation engine."""

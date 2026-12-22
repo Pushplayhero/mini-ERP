@@ -24,6 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.authorization import Public, RequiresPermission
 from app.core.db import get_db_session
+from app.core.i18n import (
+    GlobalTranslatableEntityType,
+    TranslatableEntityType,
+    resolve_entity_translations,
+    resolve_global_translations,
+)
 from app.modules.masterdata import service
 from app.modules.masterdata.schemas import (
     AccountCreate,
@@ -98,7 +104,17 @@ async def create_customer(payload: CustomerCreate, session: DbSession) -> Custom
 )
 async def list_customers(session: DbSession) -> list[CustomerRead]:
     customers = await service.list_customers(session)
-    return [CustomerRead.model_validate(c) for c in customers]
+    tx_map = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.CUSTOMER,
+        [c.id for c in customers],
+        field_name="name",
+    )
+    return [
+        (dto.model_copy(update={"name": tx_map[c.id]}) if c.id in tx_map else dto)
+        for c in customers
+        for dto in (CustomerRead.model_validate(c),)
+    ]
 
 
 @router.get(
@@ -108,7 +124,14 @@ async def list_customers(session: DbSession) -> list[CustomerRead]:
 )
 async def get_customer(customer_id: uuid.UUID, session: DbSession) -> CustomerRead:
     customer = await service.get_customer(session, customer_id)
-    return CustomerRead.model_validate(customer)
+    dto = CustomerRead.model_validate(customer)
+    tx_map = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.CUSTOMER,
+        [customer.id],
+        field_name="name",
+    )
+    return dto.model_copy(update={"name": tx_map[customer.id]}) if customer.id in tx_map else dto
 
 
 @router.patch(
@@ -156,7 +179,17 @@ async def create_supplier(payload: SupplierCreate, session: DbSession) -> Suppli
 )
 async def list_suppliers(session: DbSession) -> list[SupplierRead]:
     suppliers = await service.list_suppliers(session)
-    return [SupplierRead.model_validate(s) for s in suppliers]
+    tx_map = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.SUPPLIER,
+        [s.id for s in suppliers],
+        field_name="name",
+    )
+    return [
+        (dto.model_copy(update={"name": tx_map[s.id]}) if s.id in tx_map else dto)
+        for s in suppliers
+        for dto in (SupplierRead.model_validate(s),)
+    ]
 
 
 @router.get(
@@ -166,7 +199,14 @@ async def list_suppliers(session: DbSession) -> list[SupplierRead]:
 )
 async def get_supplier(supplier_id: uuid.UUID, session: DbSession) -> SupplierRead:
     supplier = await service.get_supplier(session, supplier_id)
-    return SupplierRead.model_validate(supplier)
+    dto = SupplierRead.model_validate(supplier)
+    tx_map = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.SUPPLIER,
+        [supplier.id],
+        field_name="name",
+    )
+    return dto.model_copy(update={"name": tx_map[supplier.id]}) if supplier.id in tx_map else dto
 
 
 @router.patch(
@@ -214,7 +254,17 @@ async def create_product(payload: ProductCreate, session: DbSession) -> ProductR
 )
 async def list_products(session: DbSession) -> list[ProductRead]:
     products = await service.list_products(session)
-    return [ProductRead.model_validate(p) for p in products]
+    tx_map = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.PRODUCT,
+        [p.id for p in products],
+        field_name="name",
+    )
+    return [
+        (dto.model_copy(update={"name": tx_map[p.id]}) if p.id in tx_map else dto)
+        for p in products
+        for dto in (ProductRead.model_validate(p),)
+    ]
 
 
 @router.get(
@@ -224,7 +274,14 @@ async def list_products(session: DbSession) -> list[ProductRead]:
 )
 async def get_product(product_id: uuid.UUID, session: DbSession) -> ProductRead:
     product = await service.get_product(session, product_id)
-    return ProductRead.model_validate(product)
+    dto = ProductRead.model_validate(product)
+    tx_map = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.PRODUCT,
+        [product.id],
+        field_name="name",
+    )
+    return dto.model_copy(update={"name": tx_map[product.id]}) if product.id in tx_map else dto
 
 
 @router.patch(
@@ -272,7 +329,17 @@ async def create_account(payload: AccountCreate, session: DbSession) -> AccountR
 )
 async def list_accounts(session: DbSession) -> list[AccountRead]:
     accounts = await service.list_accounts(session)
-    return [AccountRead.model_validate(a) for a in accounts]
+    tx_map = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.ACCOUNT,
+        [a.id for a in accounts],
+        field_name="name",
+    )
+    return [
+        (dto.model_copy(update={"name": tx_map[a.id]}) if a.id in tx_map else dto)
+        for a in accounts
+        for dto in (AccountRead.model_validate(a),)
+    ]
 
 
 @router.get(
@@ -282,7 +349,14 @@ async def list_accounts(session: DbSession) -> list[AccountRead]:
 )
 async def get_account(account_id: uuid.UUID, session: DbSession) -> AccountRead:
     account = await service.get_account(session, account_id)
-    return AccountRead.model_validate(account)
+    dto = AccountRead.model_validate(account)
+    tx_map = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.ACCOUNT,
+        [account.id],
+        field_name="name",
+    )
+    return dto.model_copy(update={"name": tx_map[account.id]}) if account.id in tx_map else dto
 
 
 @router.patch(
@@ -319,7 +393,17 @@ async def delete_account(account_id: uuid.UUID, session: DbSession) -> None:
 )
 async def list_uoms(session: DbSession) -> list[UomRead]:
     uoms = await service.list_uoms(session)
-    return [UomRead.model_validate(u) for u in uoms]
+    tx_map = await resolve_global_translations(
+        session,
+        GlobalTranslatableEntityType.UOM,
+        [u.code for u in uoms],
+        field_name="name",
+    )
+    return [
+        (dto.model_copy(update={"name": tx_map[u.code]}) if u.code in tx_map else dto)
+        for u in uoms
+        for dto in (UomRead.model_validate(u),)
+    ]
 
 
 @router.get(
@@ -344,7 +428,17 @@ async def list_uom_conversions(session: DbSession) -> list[UomConversionRead]:
 )
 async def list_currencies(session: DbSession) -> list[CurrencyRead]:
     currencies = await service.list_currencies(session)
-    return [CurrencyRead.model_validate(c) for c in currencies]
+    tx_map = await resolve_global_translations(
+        session,
+        GlobalTranslatableEntityType.CURRENCY,
+        [c.code for c in currencies],
+        field_name="name",
+    )
+    return [
+        (dto.model_copy(update={"name": tx_map[c.code]}) if c.code in tx_map else dto)
+        for c in currencies
+        for dto in (CurrencyRead.model_validate(c),)
+    ]
 
 
 @router.get(

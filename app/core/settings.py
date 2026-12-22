@@ -66,6 +66,14 @@ class Settings(BaseSettings):
     )
     debug: bool = False
 
+    # ADR-022: Default BCP-47 locale for message catalog and API fallback (`en` / `zh-TW`).
+    default_locale: str = Field(
+        default="en",
+        validation_alias=AliasChoices(
+            "MINI_ERP_DEFAULT_LOCALE", "DEFAULT_LOCALE", "default_locale"
+        ),
+    )
+
     # Postgres connection. Async driver (asyncpg) is mandatory — see
     # open-erp-master-plan.md §2/§10: production is always Postgres, never SQLite.
     database_url: str = "postgresql+asyncpg://mini_erp:mini_erp@localhost:5432/mini_erp"
@@ -195,6 +203,18 @@ class Settings(BaseSettings):
     webhook_lease_seconds: int = 60
     batch_import_max_rows: int = 2000
     batch_import_max_bytes: int = 1_048_576
+
+    @field_validator("default_locale")
+    @classmethod
+    def _validate_default_locale(cls, value: str) -> str:
+        cleaned = value.strip().replace("_", "-").lower()
+        if cleaned == "en" or cleaned.startswith("en-"):
+            return "en"
+        if cleaned in ("zh", "zh-tw", "zh-hant", "zh-hant-tw") or cleaned.startswith("zh-hant-"):
+            return "zh-TW"
+        raise ValueError(
+            f"Unsupported MINI_ERP_DEFAULT_LOCALE {value!r}. Supported values: 'en', 'zh-TW'."
+        )
 
     @field_validator("secret_encryption_keys", mode="before")
     @classmethod

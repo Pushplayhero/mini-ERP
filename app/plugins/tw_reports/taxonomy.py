@@ -284,7 +284,13 @@ def build_balance_sheet_csv(report: BalanceSheetReport) -> str:
             report.total_liabilities_and_equity,
         ]
     )
-    return _write_csv_rows(["類別", "項目代碼", "中文項目名稱", "英文項目名稱", "金額 (TWD)"], rows)
+    ccy = report.currency_code
+    headers = (
+        ["類別", "項目代碼", "中文項目名稱", "英文項目名稱", f"金額 ({ccy})"]
+        if report.locale == "zh-TW"
+        else ["Category", "Line Code", "Name (ZH)", "Name (EN)", f"Amount ({ccy})"]
+    )
+    return _write_csv_rows(headers, rows)
 
 
 def build_income_statement_csv(report: IncomeStatementReport) -> str:
@@ -309,7 +315,13 @@ def build_income_statement_csv(report: IncomeStatementReport) -> str:
     rows.append(["小計", "PRE_TAX", "稅前淨利(淨損)", "Pre-Tax Income", report.pre_tax_income])
     _append_statement_section_rows(rows, "所得稅", report.income_tax)
     rows.append(["合計", "NET_INCOME", "本期淨利(淨損)", "Net Income", report.net_income])
-    return _write_csv_rows(["類別", "項目代碼", "中文項目名稱", "英文項目名稱", "金額 (TWD)"], rows)
+    ccy = report.currency_code
+    headers = (
+        ["類別", "項目代碼", "中文項目名稱", "英文項目名稱", f"金額 ({ccy})"]
+        if report.locale == "zh-TW"
+        else ["Category", "Line Code", "Name (ZH)", "Name (EN)", f"Amount ({ccy})"]
+    )
+    return _write_csv_rows(headers, rows)
 
 
 def build_general_ledger_csv(report: GeneralLedgerReport, *, roc_format: bool = True) -> str:
@@ -344,7 +356,7 @@ def build_general_ledger_csv(report: GeneralLedgerReport, *, roc_format: bool = 
                     ent.running_balance,
                 ]
             )
-    return _write_csv_rows(
+    headers = (
         [
             "會計科目代碼",
             "會計科目名稱",
@@ -356,6 +368,19 @@ def build_general_ledger_csv(report: GeneralLedgerReport, *, roc_format: bool = 
             "借方金額",
             "貸方金額",
             "累積餘額",
-        ],
-        rows,
+        ]
+        if report.locale == "zh-TW"
+        else [
+            "Account Code",
+            "Account Name",
+            "Account Type",
+            "Entry Date",
+            "ROC Date",
+            "Entry No",
+            "Source Type",
+            "Debit",
+            "Credit",
+            "Running Balance",
+        ]
     )
+    return _write_csv_rows(headers, rows)

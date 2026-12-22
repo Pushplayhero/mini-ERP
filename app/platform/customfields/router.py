@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.authorization import RequiresPermission
 from app.core.customfields import CustomFieldEntityType
 from app.core.db import get_db_session
+from app.core.i18n import TranslatableEntityType, resolve_entity_translations
 from app.platform.customfields import service
 from app.platform.customfields.schemas import (
     CustomFieldDefinitionCreate,
@@ -44,9 +45,19 @@ async def list_custom_fields_endpoint(
     active_only: Annotated[bool, Query(description="Filter only active definitions")] = False,
 ) -> list[CustomFieldDefinitionRead]:
     """List custom field definitions for the active tenant."""
-    return await service.list_custom_field_definitions(
+    items = await service.list_custom_field_definitions(
         session, entity_type=entity_type, active_only=active_only
     )
+    tx_map = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.CUSTOM_FIELD_DEFINITION,
+        [item.id for item in items],
+        field_name="label",
+    )
+    return [
+        (item.model_copy(update={"label": tx_map[item.id]}) if item.id in tx_map else item)
+        for item in items
+    ]
 
 
 @router.post(
@@ -73,7 +84,14 @@ async def get_custom_field_endpoint(
     session: DbSession,
 ) -> CustomFieldDefinitionRead:
     """Retrieve details for a specific custom field definition."""
-    return await service.get_custom_field_definition(session, field_id)
+    item = await service.get_custom_field_definition(session, field_id)
+    tx_map = await resolve_entity_translations(
+        session,
+        TranslatableEntityType.CUSTOM_FIELD_DEFINITION,
+        [item.id],
+        field_name="label",
+    )
+    return item.model_copy(update={"label": tx_map[item.id]}) if item.id in tx_map else item
 
 
 @router.patch(
